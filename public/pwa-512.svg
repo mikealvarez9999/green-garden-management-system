@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Green Garden icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2E7D32"/>
+      <stop offset="100%" stop-color="#1B5E20"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <path d="M256 399c-5 0-9-4-9-9V216c0-5 4-9 9-9s9 4 9 9v174c0 5-4 9-9 9Z" fill="#E8F5E9"/>
+  <path d="M258 287c66 0 112-43 114-121-72 3-114 50-114 121Z" fill="#C8E6C9"/>
+  <path d="M252 319c-59 0-98-37-101-105 64 2 101 43 101 105Z" fill="#A5D6A7"/>
+</svg>
