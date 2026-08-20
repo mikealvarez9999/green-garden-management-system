@@ -2,6 +2,7 @@
 /node_modules
 /.pnp
 .pnp.js
+/.puku
 
 # build outputs
 /dist
@@ -38,3 +39,4 @@ Thumbs.db
 
 # misc
 *.log
+Green_Garden_SRS.md
