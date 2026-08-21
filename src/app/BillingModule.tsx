@@ -5,6 +5,13 @@ import {
 } from "lucide-react";
 import { AppBackBar, EmptyState, StatusPill, type AppTab } from "./components/AppChrome";
 import type { Invoice, AdHocLineItem, Project, MushakChalan } from "./types";
+import { useResource, mutateResource } from "./lib/useResource";
+import { exportDocument } from "./lib/docExport";
+import { TEMPLATES } from "./lib/templates";
+import {
+  listInvoices, listProjects, listMushak,
+  createInvoice, addPayment, createMushak,
+} from "./lib/queries";
 
 type Section = "invoices" | "mushak";
 type Route = "list" | "invoice-create" | "invoice-detail" | "mushak-form" | "mushak-preview";
@@ -15,20 +22,28 @@ export interface InvoiceDraft { projectId: string; milestoneId?: string }
 
 export function BillingModule({
   activeTab, setActiveTab, onProfileClick,
-  invoices, setInvoices, projects, setProjects, mushakChalans, setMushakChalans,
   draft, onDraftConsumed,
 }: {
   activeTab: AppTab; setActiveTab: (t: AppTab) => void; onProfileClick: () => void;
-  invoices: Invoice[]; setInvoices: React.Dispatch<React.SetStateAction<Invoice[]>>;
-  projects: Project[]; setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
-  mushakChalans: MushakChalan[]; setMushakChalans: React.Dispatch<React.SetStateAction<MushakChalan[]>>;
   draft: InvoiceDraft | null; onDraftConsumed: () => void;
 }) {
+  // Server-backed resources, shared with the rest of the app via the useResource cache.
+  const invoicesR = useResource<Invoice[]>("invoices", listInvoices);
+  const projectsR = useResource<Project[]>("projects", listProjects);
+  const mushakR = useResource<MushakChalan[]>("mushak", listMushak);
+  const invoices = invoicesR.data ?? [];
+  const projects = projectsR.data ?? [];
+  const mushakChalans = mushakR.data ?? [];
+
   const [section, setSection] = useState<Section>("invoices");
   const [route, setRoute] = useState<Route>("list");
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [selectedMushakId, setSelectedMushakId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (draft) {
@@ -40,41 +55,111 @@ export function BillingModule({
   const selectedInvoice = invoices.find((i) => i.id === selectedInvoiceId) || null;
   const selectedMushak = mushakChalans.find((m) => m.id === selectedMushakId) || null;
 
-  function handleCreateInvoice(inv: Omit<Invoice, "id" | "status" | "payments" | "issueDate">) {
+  async function handleCreateInvoice(inv: Omit<Invoice, "id" | "status" | "payments" | "issueDate">) {
+    setSubmitError(null);
+    setSubmitting(true);
     const id = `INVC-${String(invoices.length + 1).padStart(3, "0")}`;
-    const newInvoice: Invoice = { ...inv, id, status: "unpaid", payments: [], issueDate: new Date().toISOString().slice(0, 10) };
-    setInvoices((prev) => [newInvoice, ...prev]);
-    if (inv.type === "milestone" && inv.milestoneId) {
-      setProjects((prev) => prev.map((p) => p.id === inv.projectId
-        ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "invoiced" } : m) }
-        : p));
+    const issueDate = new Date().toISOString().slice(0, 10);
+    const { data, error } = await createInvoice({
+      id,
+      projectId: inv.projectId,
+      type: inv.type,
+      milestoneId: inv.milestoneId,
+      billingPeriod: inv.billingPeriod,
+      baseAmount: inv.baseAmount,
+      totalAmount: inv.totalAmount,
+      adHocLineItems: inv.adHocLineItems?.map((a) => ({ description: a.description, amount: a.amount })) ?? [],
+      issueDate,
+      status: "unpaid",
+    });
+    setSubmitting(false);
+    if (error || !data) {
+      setSubmitError(error?.message ?? "Failed to create invoice.");
+      return;
     }
+    if (inv.type === "milestone" && inv.milestoneId) {
+      // Optimistic local edit on projects cache; Phase 9 will persist milestone status.
+      mutateResource<Project[]>("projects", (prev) => (prev ?? []).map((p) =>
+        p.id === inv.projectId
+          ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "invoiced" } : m) }
+          : p,
+      ));
+    }
+    await invoicesR.refresh();
     onDraftConsumed();
     setSelectedInvoiceId(id);
     setRoute("invoice-detail");
   }
 
-  function handleRecordPayment(amount: number, date: string) {
+  async function handleRecordPayment(amount: number, date: string) {
     if (!selectedInvoiceId) return;
-    setInvoices((prev) => prev.map((inv) => {
-      if (inv.id !== selectedInvoiceId) return inv;
-      const payments = [...inv.payments, { id: `P${Date.now()}`, amount, date }];
-      const paid = payments.reduce((s, p) => s + p.amount, 0);
-      const status = paid >= inv.totalAmount ? "paid" : "partially-paid";
-      if (status === "paid" && inv.type === "milestone" && inv.milestoneId) {
-        setProjects((prevP) => prevP.map((p) => p.id === inv.projectId
-          ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "paid" } : m) }
-          : p));
+    setSubmitError(null);
+    setSubmitting(true);
+    const { error: payErr } = await addPayment(selectedInvoiceId, { amount, date });
+    if (payErr) {
+      setSubmitting(false);
+      setSubmitError(payErr.message);
+      return;
+    }
+    await invoicesR.refresh();
+    // Re-read from server cache to compute updated totals + status accurately.
+    const refreshed = invoicesR.data ?? [];
+    const inv = refreshed.find((i) => i.id === selectedInvoiceId);
+    if (inv) {
+      const paid = inv.payments.reduce((s, p) => s + p.amount, 0);
+      if (paid >= inv.totalAmount && inv.type === "milestone" && inv.milestoneId) {
+        mutateResource<Project[]>("projects", (prev) => (prev ?? []).map((p) =>
+          p.id === inv.projectId
+            ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "paid" } : m) }
+            : p,
+        ));
       }
-      return { ...inv, payments, status };
-    }));
+    }
+    setSubmitting(false);
   }
 
-  function handleCreateMushak(data: Omit<MushakChalan, "id">) {
+  async function handleCreateMushak(data: Omit<MushakChalan, "id">) {
+    setSubmitError(null);
+    setSubmitting(true);
     const id = `MSK-${String(mushakChalans.length + 1).padStart(3, "0")}`;
-    setMushakChalans((prev) => [{ ...data, id }, ...prev]);
-    setSelectedMushakId(id);
+    const { data: created, error } = await createMushak({ ...data, id });
+    setSubmitting(false);
+    if (error || !created) {
+      setSubmitError(error?.message ?? "Failed to create Mushak 6.3.");
+      return;
+    }
+    await mushakR.refresh();
+    setSelectedMushakId(created.id);
     setRoute("mushak-preview");
+  }
+
+  async function handleExportInvoice() {
+    if (!selectedInvoice) return;
+    setExportError(null);
+    setExportingId(selectedInvoice.id);
+    const project = projects.find((p) => p.id === selectedInvoice.projectId);
+    const data = TEMPLATES.invoice.buildData(selectedInvoice, { project });
+    const res = await exportDocument({
+      templateId: TEMPLATES.invoice.templateId,
+      data,
+      filename: `${selectedInvoice.id}.docx`,
+    });
+    setExportingId(null);
+    if (!res.ok) setExportError(res.message);
+  }
+
+  async function handleExportMushak() {
+    if (!selectedMushak) return;
+    setExportError(null);
+    setExportingId(selectedMushak.id);
+    const data = TEMPLATES.mushak.buildData(selectedMushak);
+    const res = await exportDocument({
+      templateId: TEMPLATES.mushak.templateId,
+      data,
+      filename: `${selectedMushak.id}.docx`,
+    });
+    setExportingId(null);
+    if (!res.ok) setExportError(res.message);
   }
 
   // ── INVOICE CREATE ──────────────────────────────────────────────────────
@@ -98,6 +183,11 @@ export function BillingModule({
       <div className="flex flex-col h-full">
         <AppBackBar title={selectedInvoice.id} onBack={() => setRoute("list")} />
         <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
+          {submitError && (
+            <div className="mb-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs px-3 py-2">
+              {submitError}
+            </div>
+          )}
           <div className="bg-white rounded-2xl border border-black/5 p-5 mb-4 shadow-sm">
             <div className="flex items-center justify-between mb-4 pb-4 border-b border-dashed border-black/10">
               <div>
@@ -122,9 +212,16 @@ export function BillingModule({
             </div>
           </div>
 
-          <button className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs mb-4">
-            <Download size={14} /> Export as PDF
+          <button
+            onClick={handleExportInvoice}
+            disabled={exportingId === selectedInvoice.id}
+            className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs mb-4 disabled:opacity-60"
+          >
+            <Download size={14} /> {exportingId === selectedInvoice.id ? "Generating…" : "Download as DOCX"}
           </button>
+          {exportError && (
+            <p className="text-xs text-[#D32F2F] -mt-3 mb-3 px-1">{exportError}</p>
+          )}
 
           <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
             <div className="flex items-center justify-between mb-3">
@@ -174,9 +271,16 @@ export function BillingModule({
               <Row label="VAT (15%)" value={fmtBDT(selectedMushak.vatAmount)} />
             </div>
           </div>
-          <button className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs">
-            <Download size={14} /> Export Filled Form
+          <button
+            onClick={handleExportMushak}
+            disabled={exportingId === selectedMushak.id}
+            className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs disabled:opacity-60"
+          >
+            <Download size={14} /> {exportingId === selectedMushak.id ? "Generating…" : "Download as DOCX"}
           </button>
+          {exportError && (
+            <p className="text-xs text-[#D32F2F] mt-2 px-1">{exportError}</p>
+          )}
         </div>
       </div>
     );

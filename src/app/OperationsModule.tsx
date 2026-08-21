@@ -4,46 +4,83 @@ import {
   Phone,
 } from "lucide-react";
 import { AppBackBar, EmptyState, StatusPill, ModalShell, type AppTab } from "./components/AppChrome";
-import type { InventoryItem, ProcurementRequest, SupplierPO, Supplier, Project } from "./types";
+import type { Project } from "./types";
+import { useResource } from "./lib/useResource";
+import {
+  listInventoryItems, listProcurementRequests, listSupplierPOs, listSuppliers,
+  listProjects, addInventoryTransaction, createProcurementRequest,
+} from "./lib/queries";
 
 type Section = "inventory" | "procurement" | "suppliers";
 type Route = "list" | "inventory-detail" | "new-procurement" | "supplier-detail";
 
 export function OperationsModule({
   activeTab, setActiveTab, onProfileClick,
-  inventoryItems, setInventoryItems, procurementRequests, setProcurementRequests,
-  supplierPOs, suppliers, projects,
 }: {
   activeTab: AppTab; setActiveTab: (t: AppTab) => void; onProfileClick: () => void;
-  inventoryItems: InventoryItem[]; setInventoryItems: React.Dispatch<React.SetStateAction<InventoryItem[]>>;
-  procurementRequests: ProcurementRequest[]; setProcurementRequests: React.Dispatch<React.SetStateAction<ProcurementRequest[]>>;
-  supplierPOs: SupplierPO[]; suppliers: Supplier[]; projects: Project[];
 }) {
+  // Server-backed resources, shared with the rest of the app.
+  const inventoryR = useResource("inventory", listInventoryItems);
+  const procurementR = useResource("procurement", listProcurementRequests);
+  const supplierPOR = useResource("supplierPOs", listSupplierPOs);
+  const suppliersR = useResource("suppliers", listSuppliers);
+  const projectsR = useResource("projects", listProjects);
+
+  const inventoryItems = inventoryR.data;
+  const procurementRequests = procurementR.data;
+  const supplierPOs = supplierPOR.data;
+  const suppliers = suppliersR.data;
+  const projects = projectsR.data;
+
   const [section, setSection] = useState<Section>("inventory");
   const [route, setRoute] = useState<Route>("list");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [showAdjustModal, setShowAdjustModal] = useState(false);
   const [search, setSearch] = useState("");
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const selectedItem = inventoryItems.find((i) => i.id === selectedItemId) || null;
   const selectedSupplier = suppliers.find((s) => s.id === selectedSupplierId) || null;
 
-  function handleAdjustStock(qty: number, reason: string) {
+  async function handleAdjustStock(qty: number, reason: string) {
     if (!selectedItemId) return;
-    setInventoryItems((prev) => prev.map((it) => it.id === selectedItemId
-      ? {
-          ...it,
-          currentStock: it.currentStock + qty,
-          transactions: [...it.transactions, { id: `T${Date.now()}`, itemId: it.id, type: "adjustment", quantity: qty, date: new Date().toISOString().slice(0, 10), reason }],
-        }
-      : it));
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await addInventoryTransaction({
+      itemId: selectedItemId,
+      type: "adjustment",
+      quantity: qty,
+      date: new Date().toISOString().slice(0, 10),
+      reason,
+    });
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    await inventoryR.refresh();
     setShowAdjustModal(false);
   }
 
-  function handleNewProcurement(projectId: string, materials: { name: string; quantity: string }[]) {
+  async function handleNewProcurement(projectId: string, materials: { name: string; quantity: string }[]) {
     const id = `PRC-${String(procurementRequests.length + 1).padStart(3, "0")}`;
-    setProcurementRequests((prev) => [...prev, { id, projectId, materials, date: new Date().toISOString().slice(0, 10), status: "pending" }]);
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await createProcurementRequest({
+      id,
+      projectId,
+      materials,
+      date: new Date().toISOString().slice(0, 10),
+      status: "pending",
+    });
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    await procurementR.refresh();
     setRoute("list");
     setSection("procurement");
   }

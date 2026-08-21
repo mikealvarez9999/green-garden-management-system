@@ -4,7 +4,11 @@ import {
   ShoppingCart, Users, Receipt, CheckCircle2, Clock, FileCheck, Paperclip,
 } from "lucide-react";
 import { AppBackBar, EmptyState, StatusPill, type AppTab } from "./components/AppChrome";
-import type { Project, ProcurementRequest, LabourAssignment, Invoice, ProjectStatus } from "./types";
+import { useResource, mutateResource } from "./lib/useResource";
+import {
+  listProjects, listProcurementRequests, listLabour, listInvoices,
+} from "./lib/queries";
+import type { Project, ProjectStatus } from "./types";
 
 type Route = "list" | "detail";
 type DetailTab = "overview" | "milestones" | "procurement" | "labour" | "invoices";
@@ -22,16 +26,24 @@ function statusLabel(status: ProjectStatus) {
 
 export function ProjectsModule({
   activeTab, setActiveTab, onProfileClick,
-  projects, setProjects, procurementRequests, labourAssignments, invoices,
   focusProjectId, onFocusConsumed, onGenerateInvoice,
 }: {
   activeTab: AppTab; setActiveTab: (t: AppTab) => void; onProfileClick: () => void;
-  projects: Project[]; setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
-  procurementRequests: ProcurementRequest[]; labourAssignments: LabourAssignment[]; invoices: Invoice[];
   focusProjectId?: string | null;
   onFocusConsumed: () => void;
   onGenerateInvoice: (projectId: string, milestoneId?: string) => void;
 }) {
+  // Server-backed resources, shared with the rest of the app.
+  const projectsR = useResource("projects", listProjects);
+  const procurementR = useResource("procurement", listProcurementRequests);
+  const labourR = useResource("labour", listLabour);
+  const invoicesR = useResource("invoices", listInvoices);
+
+  const projects = projectsR.data;
+  const procurementRequests = procurementR.data;
+  const labourAssignments = labourR.data;
+  const invoices = invoicesR.data;
+
   const [route, setRoute] = useState<Route>(focusProjectId ? "detail" : "list");
   const [selectedId, setSelectedId] = useState<string | null>(focusProjectId ?? null);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
@@ -53,12 +65,18 @@ export function ProjectsModule({
 
   function updateStatus(status: ProjectStatus) {
     if (!selectedId) return;
-    setProjects((prev) => prev.map((p) => p.id === selectedId ? { ...p, status } : p));
+    // Optimistic local edit — Phase 9 will wire this to updateProject().
+    mutateResource("projects", (ps: Project[]) => ps.map((p) =>
+      p.id === selectedId ? { ...p, status } : p,
+    ));
   }
 
   function updateSupervisor(supervisor: string) {
     if (!selectedId) return;
-    setProjects((prev) => prev.map((p) => p.id === selectedId ? { ...p, supervisor } : p));
+    // Optimistic local edit — Phase 9 will wire this to updateProject().
+    mutateResource("projects", (ps: Project[]) => ps.map((p) =>
+      p.id === selectedId ? { ...p, supervisor } : p,
+    ));
   }
 
   // ── LIST ──────────────────────────────────────────────────────────────────

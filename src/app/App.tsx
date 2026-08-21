@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Leaf, Eye, EyeOff, ClipboardList, FolderKanban, Package, Receipt,
   AlertTriangle, ArrowRight, TrendingUp, Clock,
@@ -8,74 +8,121 @@ import { ProjectsModule } from "./ProjectsModule";
 import { OperationsModule } from "./OperationsModule";
 import { BillingModule, ProfileScreen, type InvoiceDraft } from "./BillingModule";
 import { AppBottomNav, type AppTab } from "./components/AppChrome";
+import { AuthGate, useAuth } from "./auth";
+import { useResource } from "./lib/useResource";
 import {
-  inquiries as seedInquiries, quotations as seedQuotations, projects as seedProjects,
-  procurementRequests as seedProcurement, supplierPOs as seedSupplierPOs, suppliers as seedSuppliers,
-  inventoryItems as seedInventory, labourAssignments as seedLabour, invoices as seedInvoices,
-  mushakChalans as seedMushak,
-} from "./data/mockData";
-import type { Inquiry, Quotation, Project } from "./types";
+  listInquiries, updateInquiry, createQuotation,
+  listProjects, createProject, listInvoices,
+  listInventoryItems, listProcurementRequests, listMushak,
+  listSupplierPOs, listSuppliers, listLabour, listQuotations,
+} from "./lib/queries";
+import type { Project, Quotation } from "./types";
 
-type AppScreen = "splash" | "login" | "dashboard" | "profile";
+type AppScreen = "dashboard" | "profile";
 
 const fmtBDT = (n: number) => `৳${n.toLocaleString("en-BD")}`;
 
 export default function App() {
-  const [appScreen, setAppScreen] = useState<AppScreen>("splash");
+  const [appScreen, setAppScreen] = useState<AppScreen>("dashboard");
   const [activeTab, setActiveTab] = useState<AppTab>("home");
+  const { user, signOut } = useAuth();
 
-  // ── Lifted global state — single source of truth across all modules ──────
-  const [inquiries, setInquiries] = useState<Inquiry[]>(seedInquiries);
-  const [quotations, setQuotations] = useState<Quotation[]>(seedQuotations);
-  const [projects, setProjects] = useState<Project[]>(seedProjects);
-  const [procurementRequests, setProcurementRequests] = useState(seedProcurement);
-  const [supplierPOs] = useState(seedSupplierPOs);
-  const [suppliers] = useState(seedSuppliers);
-  const [inventoryItems, setInventoryItems] = useState(seedInventory);
-  const [labourAssignments] = useState(seedLabour);
-  const [invoices, setInvoices] = useState(seedInvoices);
-  const [mushakChalans, setMushakChalans] = useState(seedMushak);
+  // ── Cross-module shared resources (server-backed via useResource) ───────
+  const inquiriesR = useResource("inquiries", listInquiries);
+  const quotationsR = useResource("quotations", listQuotations);
+  const projectsR = useResource("projects", listProjects);
+  const invoicesR = useResource("invoices", listInvoices);
+  const inventoryR = useResource("inventory", listInventoryItems);
+  // Touch these so the caches hydrate even when their tab isn't open yet.
+  useResource("suppliers", listSuppliers);
+  useResource("supplierPOs", listSupplierPOs);
+  useResource("procurement", listProcurementRequests);
+  useResource("labour", listLabour);
+  useResource("mushak", listMushak);
+
+  async function handleLogout() {
+    const res = await signOut();
+    if (!res.ok) {
+      // Surface to console; AuthGate will still treat the session as gone
+      // because onAuthStateChange fires from the signOut() call.
+      console.error("[auth] signOut failed:", res.message);
+    }
+    setAppScreen("dashboard");
+    setActiveTab("home");
+  }
 
   const [focusProjectId, setFocusProjectId] = useState<string | null>(null);
   const [invoiceDraft, setInvoiceDraft] = useState<InvoiceDraft | null>(null);
 
-  useEffect(() => {
-    setInquiries(seedInquiries);
-    setQuotations(seedQuotations);
-    setProjects(seedProjects);
-    setProcurementRequests(seedProcurement);
-    setInventoryItems(seedInventory);
-    setInvoices(seedInvoices);
-    setMushakChalans(seedMushak);
-  }, [seedInquiries, seedQuotations, seedProjects, seedProcurement, seedInventory, seedInvoices, seedMushak]);
-
-  function handleConvertToProject(inquiryId: string, quotationId: string) {
-    const inquiry = inquiries.find((i) => i.id === inquiryId);
-    const quotation = quotations.find((q) => q.id === quotationId);
+  async function handleConvertToProject(inquiryId: string, quotationId: string) {
+    const inquiry = inquiriesR.data.find((i) => i.id === inquiryId);
+    const quotation = quotationsR.data.find((q) => q.id === quotationId);
     if (!inquiry || !quotation) return;
+
     const live = quotation.versions[quotation.versions.length - 1];
     const total = live.lineItems.reduce((s, li) => s + li.quantity * li.rate, 0);
     const isRecurring = quotation.template === "maintenance" || quotation.template === "rental";
-    const id = `PRJ-${String(projects.length + 1).padStart(3, "0")}`;
-    const newProject: Project = {
-      id, name: `${inquiry.clientName} — ${quotation.template.charAt(0).toUpperCase() + quotation.template.slice(1)}`,
-      client: inquiry.clientName, location: "Dhaka",
+    const projectName =
+      `${inquiry.clientName} — ${quotation.template.charAt(0).toUpperCase()}${quotation.template.slice(1)}`;
+    const projectId = `PRJ-${String(projectsR.data.length + 1).padStart(3, "0")}`;
+
+    const result = await createProject({
+      id: projectId,
+      name: projectName,
+      client: inquiry.clientName,
+      location: "Dhaka",
       billingType: isRecurring ? "recurring" : "one-time",
-      status: "planning", progress: 0,
+      status: "planning",
+      progress: 0,
       contractValue: isRecurring ? 0 : total,
       monthlyRate: isRecurring ? total : undefined,
-      supervisor: "Other", startDate: new Date().toISOString().slice(0, 10),
-      sourceInquiryId: inquiryId, sourceQuotationId: quotationId,
+      supervisor: "Other",
+      startDate: new Date().toISOString().slice(0, 10),
+      sourceInquiryId: inquiryId,
+      sourceQuotationId: quotationId,
       milestones: isRecurring ? [] : [
         { id: "M1", label: "Advance", percentage: 50, status: "pending" },
         { id: "M2", label: "50% Completion", percentage: 25, status: "pending" },
         { id: "M3", label: "Final Bill", percentage: 25, status: "pending" },
       ],
-    };
-    setProjects((prev) => [...prev, newProject]);
-    setInquiries((prev) => prev.map((i) => i.id === inquiryId ? { ...i, convertedProjectId: id } : i));
-    setFocusProjectId(id);
+    });
+
+    if (result.error || !result.data) {
+      console.error("[projects] createProject failed:", result.error?.message);
+      return;
+    }
+
+    await updateInquiry(inquiryId, { convertedProjectId: result.data.id });
+    await Promise.all([inquiriesR.refresh(), projectsR.refresh()]);
+
+    setFocusProjectId(result.data.id);
     setActiveTab("projects");
+  }
+
+  async function handleCreateQuotation(
+    inquiryId: string,
+    template: Quotation["template"],
+    lineItems: { description: string; quantity: number; rate: number }[],
+    termsNotes: string,
+  ): Promise<{ ok: boolean; message?: string }> {
+    const id = `QUO-${String(quotationsR.data.length + 1).padStart(3, "0")}`;
+    const result = await createQuotation({
+      id,
+      inquiryId,
+      template,
+      initialVersion: {
+        version: 1,
+        createdDate: new Date().toISOString().slice(0, 10),
+        termsNotes,
+        status: "draft",
+        lineItems,
+      },
+    });
+    if (result.error || !result.data) {
+      return { ok: false, message: result.error?.message ?? "Could not create quotation." };
+    }
+    await Promise.all([quotationsR.refresh(), inquiriesR.refresh()]);
+    return { ok: true };
   }
 
   function handleGenerateInvoice(projectId: string, milestoneId?: string) {
@@ -83,11 +130,14 @@ export default function App() {
     setActiveTab("billing");
   }
 
-  const openInquiriesCount = inquiries.filter((i) => i.status === "open").length;
-  const activeProjects = projects.filter((p) => p.status !== "completed");
-  const outstandingInvoices = invoices.filter((i) => i.status !== "paid");
-  const outstandingTotal = outstandingInvoices.reduce((s, i) => s + (i.totalAmount - i.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
-  const lowStockItems = inventoryItems.filter((i) => i.currentStock <= i.reorderLevel);
+  const openInquiriesCount = inquiriesR.data.filter((i) => i.status === "open").length;
+  const activeProjects = projectsR.data.filter((p) => p.status !== "completed");
+  const outstandingInvoices = invoicesR.data.filter((i) => i.status !== "paid");
+  const outstandingTotal = outstandingInvoices.reduce(
+    (s, i) => s + (i.totalAmount - i.payments.reduce((ps, p) => ps + p.amount, 0)),
+    0,
+  );
+  const lowStockItems = inventoryR.data.filter((i) => i.currentStock <= i.reorderLevel);
 
   const renderMain = () => {
     switch (activeTab) {
@@ -109,16 +159,14 @@ export default function App() {
         return (
           <InquiryModule
             activeTab={activeTab} setActiveTab={setActiveTab} onProfileClick={() => setAppScreen("profile")}
-            inquiries={inquiries} setInquiries={setInquiries} quotations={quotations} setQuotations={setQuotations}
             onConvertToProject={handleConvertToProject}
+            onCreateQuotation={handleCreateQuotation}
           />
         );
       case "projects":
         return (
           <ProjectsModule
             activeTab={activeTab} setActiveTab={setActiveTab} onProfileClick={() => setAppScreen("profile")}
-            projects={projects} setProjects={setProjects}
-            procurementRequests={procurementRequests} labourAssignments={labourAssignments} invoices={invoices}
             focusProjectId={focusProjectId} onFocusConsumed={() => setFocusProjectId(null)}
             onGenerateInvoice={handleGenerateInvoice}
           />
@@ -127,17 +175,12 @@ export default function App() {
         return (
           <OperationsModule
             activeTab={activeTab} setActiveTab={setActiveTab} onProfileClick={() => setAppScreen("profile")}
-            inventoryItems={inventoryItems} setInventoryItems={setInventoryItems}
-            procurementRequests={procurementRequests} setProcurementRequests={setProcurementRequests}
-            supplierPOs={supplierPOs} suppliers={suppliers} projects={projects}
           />
         );
       case "billing":
         return (
           <BillingModule
             activeTab={activeTab} setActiveTab={setActiveTab} onProfileClick={() => setAppScreen("profile")}
-            invoices={invoices} setInvoices={setInvoices} projects={projects} setProjects={setProjects}
-            mushakChalans={mushakChalans} setMushakChalans={setMushakChalans}
             draft={invoiceDraft} onDraftConsumed={() => setInvoiceDraft(null)}
           />
         );
@@ -145,21 +188,46 @@ export default function App() {
   };
 
   return (
-    <div className="relative mx-auto h-[100dvh] w-full overflow-hidden bg-[#F7F8FA]" style={{ fontFamily: "'Inter', sans-serif" }}>
-      {appScreen === "splash" && <SplashScreen onDone={() => setAppScreen("login")} />}
-      {appScreen === "login" && <LoginScreen onLogin={() => setAppScreen("dashboard")} />}
-      {(appScreen === "dashboard" || appScreen === "profile") && (
-        <div className="flex flex-col md:flex-row h-full w-full overflow-hidden">
-          {appScreen === "dashboard" && <AppBottomNav active={activeTab} setActive={setActiveTab} onProfileClick={() => setAppScreen("profile")} />}
-          <div className="flex-1 h-full min-w-0 overflow-hidden relative">
-            {appScreen === "dashboard" ? renderMain() : (
-              <ProfileScreen onBack={() => setAppScreen("dashboard")} onLogout={() => { setAppScreen("login"); setActiveTab("home"); }} />
+    <AuthGate fallback={<LoginScreen />}>
+      <div className="relative mx-auto h-[100dvh] w-full overflow-hidden bg-[#F7F8FA]" style={{ fontFamily: "'Inter', sans-serif" }}>
+        {(appScreen === "dashboard" || appScreen === "profile") && (
+          <div className="flex flex-col md:flex-row h-full w-full overflow-hidden">
+            {appScreen === "dashboard" && (
+              <AppBottomNav
+                active={activeTab}
+                setActive={setActiveTab}
+                onProfileClick={() => setAppScreen("profile")}
+                profile={profileForNav(user)}
+              />
             )}
+            <div className="flex-1 h-full min-w-0 overflow-hidden relative">
+              {appScreen === "dashboard" ? renderMain() : (
+                <ProfileScreen onBack={() => setAppScreen("dashboard")} onLogout={() => { void handleLogout(); }} />
+              )}
+            </div>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </AuthGate>
   );
+}
+
+/** Map the Supabase user onto the nav profile shape. */
+function profileForNav(user: { email?: string | null; user_metadata?: Record<string, unknown> } | null) {
+  const fullName =
+    (user?.user_metadata?.full_name as string | undefined) ??
+    (user?.email ? user.email.split("@")[0] : "Admin");
+  const avatar = fullName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() ?? "")
+    .join("") || "AD";
+  return {
+    name: fullName,
+    email: user?.email ?? "admin@greengarden.local",
+    avatar,
+  };
 }
 
 // ─── Home Dashboard — rebuilt to reflect only what the system actually tracks ──
@@ -262,25 +330,25 @@ function StatCard({ icon, label, value, tone, onClick, small }: { icon: React.Re
   );
 }
 
-// ─── Splash & Login ─────────────────────────────────────────────────────────
+// ─── Login ──────────────────────────────────────────────────────────────────
 
-function SplashScreen({ onDone }: { onDone: () => void }) {
-  useState(() => { setTimeout(onDone, 1200); return null; });
-  return (
-    <div className="h-full w-full flex flex-col items-center justify-center bg-[#2E7D32]">
-      <div className="w-20 h-20 rounded-3xl bg-white/15 flex items-center justify-center text-white mb-4">
-        <Leaf size={36} />
-      </div>
-      <h1 className="text-white text-lg font-bold">Green Garden</h1>
-      <p className="text-white/70 text-xs font-semibold tracking-wide uppercase mt-1">Agricultural Co.</p>
-    </div>
-  );
-}
-
-function LoginScreen({ onLogin }: { onLogin: () => void }) {
+function LoginScreen() {
+  const { signIn } = useAuth();
   const [showPassword, setShowPassword] = useState(false);
-  const [email, setEmail] = useState("raisul.islam@greengardenbd.com");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    const res = await signIn(email, password);
+    setSubmitting(false);
+    if (!res.ok) setError(res.message);
+    // On success, AuthGate flips automatically via onAuthStateChange.
+  }
 
   return (
     <div className="h-full w-full flex flex-col justify-center px-8 bg-[#F7F8FA]">
@@ -290,25 +358,55 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
       <h1 className="text-[#1A2332] text-2xl font-bold mb-1">Welcome back</h1>
       <p className="text-[#6B7280] text-sm mb-8">Sign in to manage your operations.</p>
 
-      <div className="flex flex-col gap-3 mb-2">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 mb-2">
         <div>
           <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Email</label>
-          <input value={email} onChange={(e) => setEmail(e.target.value)} className="w-full bg-white border border-black/10 rounded-xl px-4 py-3 text-sm outline-none" />
+          <input
+            type="email"
+            autoComplete="username"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full bg-white border border-black/10 rounded-xl px-4 py-3 text-sm outline-none"
+          />
         </div>
         <div>
           <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Password</label>
           <div className="relative">
-            <input type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="w-full bg-white border border-black/10 rounded-xl px-4 py-3 text-sm outline-none placeholder:text-[#9CA3AF]" />
-            <button onClick={() => setShowPassword((v) => !v)} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]">
+            <input
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full bg-white border border-black/10 rounded-xl px-4 py-3 text-sm outline-none placeholder:text-[#9CA3AF]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]"
+              aria-label={showPassword ? "Hide password" : "Show password"}
+            >
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
         </div>
-      </div>
 
-      <button onClick={onLogin} className="w-full bg-[#2E7D32] text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20 mt-6 active:scale-[0.98] transition-transform">
-        Log In
-      </button>
+        {error && (
+          <p className="text-[11px] font-bold text-[#D32F2F] mt-1" role="alert">
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="w-full bg-[#2E7D32] text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20 mt-6 active:scale-[0.98] transition-transform disabled:opacity-60 disabled:active:scale-100"
+        >
+          {submitting ? "Signing in…" : "Log In"}
+        </button>
+      </form>
     </div>
   );
 }

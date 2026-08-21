@@ -4,7 +4,14 @@ import {
   MapPin, Trash2, Download, History, CheckCircle2, XCircle, ArrowRight,
 } from "lucide-react";
 import { AppBackBar, EmptyState, StatusPill, ModalShell, type AppTab } from "./components/AppChrome";
-import type { Inquiry, Quotation, QuotationLineItem, InquiryStatus } from "./types";
+import { useResource, mutateResource } from "./lib/useResource";
+import { exportDocument } from "./lib/docExport";
+import { getTemplate, TEMPLATES } from "./lib/templates";
+import {
+  listInquiries, createInquiry, addSiteVisit,
+  listQuotations,
+} from "./lib/queries";
+import type { Inquiry, Quotation, QuotationLineItem, QuotationVersion, InquiryStatus } from "./types";
 
 type Route = "list" | "detail" | "new" | "quotation-builder" | "quotation-preview" | "quotation-history";
 
@@ -17,19 +24,31 @@ function statusTone(status: InquiryStatus) {
 }
 
 export function InquiryModule({
-  activeTab, setActiveTab, onProfileClick, onConvertToProject,
-  inquiries, setInquiries, quotations, setQuotations,
+  activeTab, setActiveTab, onProfileClick, onConvertToProject, onCreateQuotation,
 }: {
   activeTab: AppTab; setActiveTab: (t: AppTab) => void; onProfileClick: () => void;
   onConvertToProject: (inquiryId: string, quotationId: string) => void;
-  inquiries: Inquiry[]; setInquiries: React.Dispatch<React.SetStateAction<Inquiry[]>>;
-  quotations: Quotation[]; setQuotations: React.Dispatch<React.SetStateAction<Quotation[]>>;
+  onCreateQuotation: (
+    inquiryId: string,
+    template: Quotation["template"],
+    lineItems: { description: string; quantity: number; rate: number }[],
+    termsNotes: string,
+  ) => Promise<{ ok: boolean; message?: string }>;
 }) {
+  // Server-backed resources, shared with the rest of the app.
+  const inquiriesR = useResource("inquiries", listInquiries);
+  const quotationsR = useResource("quotations", listQuotations);
+
   const [route, setRoute] = useState<Route>("list");
   const [selectedInquiryId, setSelectedInquiryId] = useState<string | null>(null);
   const [selectedQuotationId, setSelectedQuotationId] = useState<string | null>(null);
   const [showSiteVisitModal, setShowSiteVisitModal] = useState(false);
   const [search, setSearch] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const inquiries = inquiriesR.data;
+  const quotations = quotationsR.data;
 
   const selectedInquiry = inquiries.find((i) => i.id === selectedInquiryId) || null;
   const inquiryQuotations = (id: string) => quotations.filter((q) => q.inquiryId === id);
@@ -37,39 +56,64 @@ export function InquiryModule({
 
   const goDetail = (id: string) => { setSelectedInquiryId(id); setRoute("detail"); };
 
-  function handleCreateInquiry(data: Omit<Inquiry, "id" | "createdDate" | "status" | "siteVisits" | "quotationIds">) {
+  async function handleCreateInquiry(
+    data: Omit<Inquiry, "id" | "createdDate" | "status" | "siteVisits" | "quotationIds" | "convertedProjectId">,
+  ) {
+    setSubmitError(null);
+    setSubmitting(true);
     const id = `INQ-${String(inquiries.length + 1).padStart(3, "0")}`;
-    const newInquiry: Inquiry = {
-      ...data, id, createdDate: new Date().toISOString().slice(0, 10), status: "open", siteVisits: [], quotationIds: [],
-    };
-    setInquiries((prev) => [newInquiry, ...prev]);
+    const res = await createInquiry({
+      ...data,
+      id,
+      createdDate: new Date().toISOString().slice(0, 10),
+      status: "open",
+    });
+    setSubmitting(false);
+    if (res.error || !res.data) {
+      setSubmitError(res.error?.message ?? "Could not create inquiry.");
+      return;
+    }
+    await inquiriesR.refresh();
     goDetail(id);
   }
 
-  function handleAddSiteVisit(notes: string, date: string) {
+  async function handleAddSiteVisit(notes: string, date: string) {
     if (!selectedInquiryId) return;
-    setInquiries((prev) => prev.map((inq) => inq.id === selectedInquiryId
-      ? { ...inq, siteVisits: [...inq.siteVisits, { id: `SV-${Date.now()}`, date, notes }] }
-      : inq));
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await addSiteVisit(selectedInquiryId, { date, notes });
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    await inquiriesR.refresh();
     setShowSiteVisitModal(false);
   }
 
-  function handleCreateQuotation(template: Quotation["template"]) {
+  async function handleCreateQuotation(template: Quotation["template"]) {
     if (!selectedInquiryId) return;
-    const id = `QUO-${String(quotations.length + 1).padStart(3, "0")}`;
-    const newQuotation: Quotation = {
-      id, inquiryId: selectedInquiryId, template,
-      versions: [{ version: 1, createdDate: new Date().toISOString().slice(0, 10), lineItems: [], termsNotes: "", status: "draft" }],
-    };
-    setQuotations((prev) => [...prev, newQuotation]);
-    setInquiries((prev) => prev.map((inq) => inq.id === selectedInquiryId ? { ...inq, quotationIds: [...inq.quotationIds, id] } : inq));
-    setSelectedQuotationId(id);
-    setRoute("quotation-builder");
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await onCreateQuotation(selectedInquiryId, template, [], "");
+    setSubmitting(false);
+    if (!res.ok) {
+      setSubmitError(res.message ?? "Could not create quotation.");
+      return;
+    }
+    const created = quotationsR.data
+      .filter((q) => q.inquiryId === selectedInquiryId)
+      .sort((a, b) => b.id.localeCompare(a.id))[0];
+    if (created) {
+      setSelectedQuotationId(created.id);
+      setRoute("quotation-builder");
+    }
   }
 
   function handleSaveLineItems(items: QuotationLineItem[], termsNotes: string) {
     if (!selectedQuotationId) return;
-    setQuotations((prev) => prev.map((q) => {
+    // Optimistic local edit — Phase 9 will wire this to updateQuotation().
+    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
       if (q.id !== selectedQuotationId) return q;
       const versions = [...q.versions];
       versions[versions.length - 1] = { ...versions[versions.length - 1], lineItems: items, termsNotes };
@@ -80,24 +124,28 @@ export function InquiryModule({
 
   function handleReviseQuotation() {
     if (!selectedQuotationId) return;
-    setQuotations((prev) => prev.map((q) => {
+    // Optimistic local edit — Phase 9 will wire this to addQuotationVersion().
+    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
       if (q.id !== selectedQuotationId) return q;
       const last = q.versions[q.versions.length - 1];
-      return { ...q, versions: [...q.versions, { ...last, version: last.version + 1, createdDate: new Date().toISOString().slice(0, 10), status: "draft" }] };
+      return { ...q, versions: [...q.versions, { ...last, version: last.version + 1, createdDate: new Date().toISOString().slice(0, 10), status: "draft" as QuotationVersion["status"] }] };
     }));
     setRoute("quotation-builder");
   }
 
   function handleMarkQuotationOutcome(outcome: "accepted" | "rejected") {
     if (!selectedQuotationId) return;
-    setQuotations((prev) => prev.map((q) => {
+    // Optimistic local edit — Phase 9 will persist to DB.
+    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
       if (q.id !== selectedQuotationId) return q;
       const versions = [...q.versions];
-      versions[versions.length - 1] = { ...versions[versions.length - 1], status: outcome };
+      versions[versions.length - 1] = { ...versions[versions.length - 1], status: outcome as Quotation["versions"][number]["status"] };
       return { ...q, versions };
     }));
     if (outcome === "accepted" && selectedInquiryId) {
-      setInquiries((prev) => prev.map((inq) => inq.id === selectedInquiryId ? { ...inq, status: "won" } : inq));
+      mutateResource("inquiries", (inqs: Inquiry[]) => inqs.map((inq) =>
+        inq.id === selectedInquiryId ? { ...inq, status: "won" as InquiryStatus } : inq,
+      ));
     }
   }
 
@@ -165,6 +213,11 @@ export function InquiryModule({
     return (
       <div className="flex flex-col h-full">
         <AppBackBar title={selectedInquiry.clientName} onBack={() => setRoute("list")} />
+        {submitError && (
+          <div className="mx-5 mt-3 bg-[#FDECEA] rounded-xl px-3 py-2 text-[11px] font-bold text-[#D32F2F]" role="alert">
+            {submitError}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
           <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
             <div className="flex items-center justify-between mb-3">
@@ -377,7 +430,7 @@ function SiteVisitModal({ onClose, onSave }: { onClose: () => void; onSave: (not
 
 function NewInquiryForm({ onBack, onCreate }: {
   onBack: () => void;
-  onCreate: (data: Omit<Inquiry, "id" | "createdDate" | "status" | "siteVisits" | "quotationIds">) => void;
+  onCreate: (data: Omit<Inquiry, "id" | "createdDate" | "status" | "siteVisits" | "quotationIds" | "convertedProjectId">) => void | Promise<void>;
 }) {
   const [clientName, setClientName] = useState("");
   const [contactPerson, setContactPerson] = useState("");
@@ -507,6 +560,31 @@ function QuotationPreviewScreen({
 }) {
   const live = quotation.versions[quotation.versions.length - 1];
   const total = live.lineItems.reduce((sum, li) => sum + li.quantity * li.rate, 0);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Map the quotation template id (`landscaping` / `rental`) to the matching
+  // entry in `TEMPLATES`. A future "letterhead" preset could also be added.
+  const tplEntry = quotation.template === "rental" ? TEMPLATES.rental : TEMPLATES.landscaping;
+
+  async function handleExport() {
+    setExportError(null);
+    setExporting(true);
+    const tpl = getTemplate(tplEntry.templateId);
+    if (!tpl) {
+      setExporting(false);
+      setExportError(`No template registered for "${tplEntry.templateId}".`);
+      return;
+    }
+    const data = tpl.buildData(quotation, { client: { name: inquiry.clientName } });
+    const res = await exportDocument({
+      templateId: tpl.templateId,
+      data,
+      filename: `${quotation.id} v${live.version}.docx`,
+    });
+    setExporting(false);
+    if (!res.ok) setExportError(res.message);
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -550,8 +628,15 @@ function QuotationPreviewScreen({
           {live.termsNotes && <p className="text-[11px] text-[#6B7280] mt-3 pt-3 border-t border-black/10">{live.termsNotes}</p>}
         </div>
 
-        <button className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs mb-3">
-          <Download size={14} /> Export as PDF
+        {exportError && (
+          <p className="text-xs text-[#D32F2F] mb-2 px-1">{exportError}</p>
+        )}
+        <button
+          onClick={handleExport}
+          disabled={exporting}
+          className="w-full bg-white border border-black/10 text-[#1A2332] rounded-xl py-3 flex items-center justify-center gap-2 font-bold text-xs mb-3 disabled:opacity-60"
+        >
+          <Download size={14} /> {exporting ? "Generating…" : "Download as DOCX"}
         </button>
 
         {live.status === "draft" || live.status === "sent" ? (
