@@ -165,16 +165,19 @@ Deno.serve(async (req: Request) => {
       // `{{name}}` gets parsed as `{` `{` `name` `}` `}` — overlapping
       // single-char tags.
       delimiters: { start: "{{", end: "}}" },
-      // The image module converts `{%sign.jpg}` tags inside the template
-      // into inline `<w:drawing>` pictures. `getImage` receives the tag name
-      // (the part between `{%` and `}`, e.g. `"sign.jpg"`) and must return
-      // either `null` (leave the tag unresolved) or `{ data: Uint8Array }`.
-      // The frontend sends a data URL under `data.signatureImageDataUrl` (or
-      // keyed by tag name directly); we decode it here.
+      // The image module converts `{{%sign.jpg}}` tags inside the template
+      // into inline `<w:drawing>` pictures. Verified against
+      // docxtemplater-image-module-free@1.0.1 (see deno.json):
+      //   - template syntax is `{{%tagName}}` (double braces + `%` prefix);
+      //   - getImage(tagValue, tagName) receives tagValue = the RESOLVED
+      //     scope value for <tagName> (a data URL or bare base64 string)
+      //     and must return RAW image bytes — not a wrapper object;
+      //   - when the resolved value is empty/missing the module skips the
+      //     tag cleanly before ever calling getImage.
       modules: [
         new ImageModule({
-          getImage: (tagValue: string): { data: Uint8Array } | null => {
-            return decodeImageTag(tagValue, data);
+          getImage: (tagValue: unknown, tagName: string): Uint8Array | null => {
+            return decodeImageTag(tagValue, tagName, data);
           },
           getSize: () => [200, 80], // px — final in-docx size of the picture
         }),
@@ -255,40 +258,55 @@ async function safeParseJson(req: Request): Promise<unknown | null> {
 /**
  * Decode an image payload for the docxtemplater image module.
  *
- * The template tag (e.g. `{%sign.jpg}`) yields `tagValue === "sign.jpg"`. The
- * frontend may either:
- *   1. Place the data URL under the same key in `data`:
- *        data = { "sign.jpg": "data:image/png;base64,iVBORw0..." }
- *   2. Use the conventional `signatureImageDataUrl` key regardless of tag:
- *        data = { signatureImageDataUrl: "data:image/png;base64,..." }
+ * `resolvedValue` is what the template's `{{%<tagName>}}` resolved to in the
+ * caller-supplied data (typically a `data:image/...;base64,...` URL). As a
+ * legacy fallback we also accept the tag name / conventional key looked up
+ * directly in `data`.
  *
- * Accept either a `data:image/...;base64,...` URL or raw base64. Returns `null`
- * when the image is missing or unparseable so docxtemplater falls back to its
- * null-getter (an empty string) instead of throwing.
+ * Returns RAW image bytes. On total failure we return a 1×1 transparent PNG
+ * instead of null — returning null makes the module feed `null` into PizZip
+ * and crash the whole render.
  */
 function decodeImageTag(
-  tagValue: string,
+  resolvedValue: unknown,
+  tagName: string,
   data: Record<string, unknown>,
-): { data: Uint8Array } | null {
-  // Prefer a payload field keyed exactly by the tag name.
-  const fieldByTag = data[tagValue];
-  // Fall back to the conventional signature field.
-  const conventional = data["signatureImageDataUrl"];
-  const raw = (fieldByTag ?? conventional) as unknown;
-  if (typeof raw !== "string" || raw.length === 0) return null;
+): Uint8Array {
+  const candidates: unknown[] = [
+    resolvedValue,
+    tagName ? data[tagName] : undefined,
+    data["signatureImageDataUrl"],
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || raw.length === 0) continue;
 
-  let base64 = raw;
-  const dataUrlMatch = raw.match(/^data:[^;]+;base64,(.+)$/);
-  if (dataUrlMatch) base64 = dataUrlMatch[1];
+    let base64 = raw;
+    const dataUrlMatch = raw.match(/^data:[^;]+;base64,(.+)$/);
+    if (dataUrlMatch) base64 = dataUrlMatch[1];
 
-  try {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return { data: bytes };
-  } catch {
-    // Malformed base64 — skip the image rather than failing the whole render.
-    console.warn(`[generate-docx] could not decode image for tag "${tagValue}"`);
-    return null;
+    try {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    } catch {
+      console.warn(
+        `[generate-docx] could not decode image for tag "${tagName}" — trying next source`,
+      );
+    }
   }
+
+  console.warn(`[generate-docx] no usable image for tag "${tagName}"; using fallback`);
+  // 1×1 transparent PNG so the document still renders without artifacts.
+  return base64ToBytes(FALLBACK_PNG_BASE64);
+}
+
+const FALLBACK_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
