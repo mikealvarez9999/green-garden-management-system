@@ -421,30 +421,44 @@ function buildLandscapingOnLetterhead() {
 
 // ---------------------------------------------------------------------------
 // Plant rental quotation — overlay on letterhead.
-// Placeholders: {{date}}, {{recipient}}, {{address_line_1}}, {{address_line_2}},
-//   {{subject}}, {{monthly_rate}}, {%sign.jpg}
-//
-// No table loop — the rental template has a flat "rate" line instead of a
-// per-item table (the user only pays one monthly recurring amount).
+// This mirrors the real sample document: item/service table, minimum-order note,
+// service promises, and standard contract clauses.
 // ---------------------------------------------------------------------------
 function buildRentalOnLetterhead() {
   const body =
     blank() +
-    para({ text: "QUOTATION", bold: true, align: "center", size: 40 }) +
-    para({ text: "Indoor & Outdoor Plant Rental Service", align: "center", size: 22 }) +
-    blank() +
     para({ text: "Date:        {{date}}", size: 22 }) +
+    blank() +
     para({ text: "To:          {{recipient}}", size: 22 }) +
     para({ text: "             {{address_line_1}}", size: 22 }) +
     para({ text: "             {{address_line_2}}", size: 22 }) +
     blank() +
     para({ text: "Subject:     {{subject}}", bold: true, size: 22 }) +
     blank() +
-    para({
-      text: "Monthly rental rate (BDT): {{monthly_rate}}",
-      bold: true,
-      size: 28,
+    para({ text: "Description", bold: true, size: 22 }) +
+    lineItemsTable({
+      headers: ["Description", "Qty", "Rate/Month (BDT)", "Amount (BDT)"],
+      widthsPct: [55, 15, 15, 15],
     }) +
+    blank() +
+    para({ text: "{{note}}", size: 22 }) +
+    blank() +
+    para({ text: "Services we’ll provide:", bold: true, size: 22 }) +
+    para({ text: "• {{service_1}}", size: 22 }) +
+    para({ text: "• {{service_2}}", size: 22 }) +
+    para({ text: "• {{service_3}}", size: 22 }) +
+    blank() +
+    para({ text: "Terms and Conditions:", bold: true, size: 22 }) +
+    para({ text: "• {{term_1}}", size: 22 }) +
+    para({ text: "• {{term_2}}", size: 22 }) +
+    para({ text: "• {{term_3}}", size: 22 }) +
+    blank() +
+    blank() +
+    para({ text: "Thanking you,", size: 22 }) +
+    blank() +
+    para({ text: "Raisul Islam", bold: true, size: 22 }) +
+    para({ text: "Proprietor", size: 22 }) +
+    para({ text: "Green Garden Agricultural Co.", size: 22 }) +
     blank() +
     blank() +
     para({ text: "Authorised Signature:", bold: true, size: 22 }) +
