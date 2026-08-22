@@ -7,7 +7,7 @@ import { AppBackBar, EmptyState, StatusPill, type AppTab } from "./components/Ap
 import type { Invoice, AdHocLineItem, Project, MushakChalan } from "./types";
 import { useResource, mutateResource } from "./lib/useResource";
 import { exportDocument } from "./lib/docExport";
-import { TEMPLATES } from "./lib/templates";
+import { TEMPLATES, numberToWordsEN } from "./lib/templates";
 import {
   listInvoices, listProjects, listMushak,
   createInvoice, addPayment, createMushak,
@@ -468,12 +468,26 @@ function InvoiceCreateScreen({ projects, draft, onBack, onSubmit }: {
 }
 
 function MushakFormScreen({ onBack, onSubmit }: { onBack: () => void; onSubmit: (data: Omit<MushakChalan, "id">) => void }) {
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [date, setDate] = useState(todayIso);
   const [clientName, setClientName] = useState("");
+  const [clientTin, setClientTin] = useState("");
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
+  const [bankBranch, setBankBranch] = useState("");
+  const [depositDate, setDepositDate] = useState(todayIso);
+  // User-controlled override. Empty string means "use the auto-computed words".
+  const [amountInWords, setAmountInWords] = useState("");
+  const [overrideWords, setOverrideWords] = useState(false);
+
   const numAmount = Number(amount) || 0;
   const vat = Math.round(numAmount * 0.15);
+  const total = numAmount + vat;
+  const autoWords = total > 0 ? `${numberToWordsEN(total)} Taka Only` : "";
+  const finalWords = overrideWords && amountInWords.trim()
+    ? amountInWords.trim()
+    : autoWords;
+
   const canSubmit = clientName.trim() && description.trim() && numAmount > 0;
 
   return (
@@ -490,6 +504,10 @@ function MushakFormScreen({ onBack, onSubmit }: { onBack: () => void; onSubmit: 
             <input value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="e.g. Sumitomo Corporation" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
           </div>
           <div>
+            <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Client BIN / TIN <span className="text-[#9CA3AF] font-normal">(optional)</span></label>
+            <input value={clientTin} onChange={(e) => setClientTin(e.target.value)} placeholder="e.g. 0012345678901" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+          </div>
+          <div>
             <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Description</label>
             <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Advance payment - landscaping services" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
           </div>
@@ -501,10 +519,58 @@ function MushakFormScreen({ onBack, onSubmit }: { onBack: () => void; onSubmit: 
             <span className="text-xs font-semibold text-[#6B7280]">VAT (15%)</span>
             <span className="text-sm font-bold text-[#1A2332]">{fmtBDT(vat)}</span>
           </div>
+          <div className="bg-[#F7F8FA] rounded-xl p-3 flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#6B7280]">Total</span>
+            <span className="text-sm font-bold text-[#1A2332]">{fmtBDT(total)}</span>
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">In Words</label>
+            <div className="text-[11px] text-[#2E7D32] mb-1.5">
+              Auto: <span className="font-semibold">{autoWords || "—"}</span>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-[#6B7280] mb-1.5">
+              <input
+                type="checkbox"
+                checked={overrideWords}
+                onChange={(e) => setOverrideWords(e.target.checked)}
+                className="accent-[#2E7D32]"
+              />
+              Override auto-computed words
+            </label>
+            <input
+              value={amountInWords}
+              onChange={(e) => setAmountInWords(e.target.value)}
+              disabled={!overrideWords}
+              placeholder={autoWords || "e.g. Ten Thousand Taka Only"}
+              className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF] disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Bank & Branch <span className="text-[#9CA3AF] font-normal">(optional)</span></label>
+            <input value={bankBranch} onChange={(e) => setBankBranch(e.target.value)} placeholder="e.g. DBBL, Dhanmondi Branch" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-[#6B7280] mb-1.5 block">Deposit Date <span className="text-[#9CA3AF] font-normal">(optional)</span></label>
+            <input type="date" value={depositDate} onChange={(e) => setDepositDate(e.target.value)} className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none" />
+          </div>
         </div>
       </div>
       <div className="px-5 py-4 border-t border-black/5 shrink-0">
-        <button disabled={!canSubmit} onClick={() => onSubmit({ date, clientName, description, amount: numAmount, vatAmount: vat })} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20">
+        <button
+          disabled={!canSubmit}
+          onClick={() => onSubmit({
+            date,
+            clientName,
+            clientTin: clientTin.trim(),
+            description,
+            amount: numAmount,
+            vatAmount: vat,
+            amountInWords: finalWords,
+            bankBranch: bankBranch.trim(),
+            depositDate: depositDate || undefined,
+          })}
+          className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20"
+        >
           Generate Chalan
         </button>
       </div>

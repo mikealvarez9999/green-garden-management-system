@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Leaf, Eye, EyeOff, ClipboardList, FolderKanban, Package, Receipt,
   AlertTriangle, ArrowRight, TrendingUp, Clock, Loader2, RefreshCw,
@@ -43,14 +43,38 @@ export default function App() {
   // Dashboard readiness: only render the dashboard once every channel it
   // depends on has finished its first fetch. Sub-modules have their own
   // internal loading states, so we keep this gate scoped to "home".
+  //
+  // Failsafe: if any channel stalls (network drop, RLS misconfig, slow DNS),
+  // the gate would otherwise lock the dashboard on a skeleton forever. We
+  // arm a 5-second "best-effort ready" flag so the dashboard always renders
+  // with whatever data did arrive — partial hydration is strictly better
+  // than a permanent spinner.
   const dashboardChannels = [inquiriesR, projectsR, invoicesR, inventoryR];
-  const dashboardReady = dashboardChannels.every(
+  const channelsFullyReady = dashboardChannels.every(
     (r) => r.hydrated && !r.loading,
   );
+  const [readyFailsafe, setReadyFailsafe] = useState(false);
+  useEffect(() => {
+    if (channelsFullyReady) {
+      setReadyFailsafe(false);
+      return;
+    }
+    const t = setTimeout(() => setReadyFailsafe(true), 5000);
+    return () => clearTimeout(t);
+  }, [channelsFullyReady]);
+  const dashboardReady = channelsFullyReady || readyFailsafe;
+  const failedChannels = dashboardChannels.filter((r) => r.hydrated && r.error);
   const dashboardError =
-    dashboardChannels.find((r) => r.hydrated && r.error)?.error ?? null;
+    failedChannels.length > 0
+      ? `${failedChannels.length} of ${dashboardChannels.length} channels failed: ${
+          failedChannels.map((r) => r.error).filter(Boolean).join("; ")
+        }`
+      : null;
+  const partialHydration =
+    readyFailsafe && !channelsFullyReady && failedChannels.length === 0;
 
   function refreshDashboard() {
+    setReadyFailsafe(false);
     void Promise.all(dashboardChannels.map((r) => r.refresh()));
   }
 
@@ -175,6 +199,7 @@ export default function App() {
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             onProfileClick={() => setAppScreen("profile")}
+            partialHydration={partialHydration}
           />
         );
       case "inquiries":
@@ -363,11 +388,12 @@ function DashboardErrorBanner({
 
 function HomeDashboard({
   openInquiriesCount, activeProjects, outstandingInvoices, outstandingTotal, lowStockItems,
-  onNavigate, activeTab, setActiveTab, onProfileClick,
+  onNavigate, activeTab, setActiveTab, onProfileClick, partialHydration,
 }: {
   openInquiriesCount: number; activeProjects: Project[]; outstandingInvoices: any[]; outstandingTotal: number; lowStockItems: any[];
   onNavigate: (tab: AppTab, projectId?: string) => void;
   activeTab: AppTab; setActiveTab: (t: AppTab) => void; onProfileClick: () => void;
+  partialHydration?: boolean;
 }) {
   return (
     <div className="flex flex-col h-full">
@@ -382,6 +408,14 @@ function HomeDashboard({
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
+        {partialHydration && (
+          <div className="bg-[#FFF8E1] rounded-2xl p-3 mb-3 flex items-start gap-2">
+            <Clock size={14} className="text-[#B26A00] shrink-0 mt-0.5" />
+            <p className="text-[11px] text-[#7A4A00] leading-snug">
+              Some data is still loading. Numbers below are best-effort and will refresh automatically.
+            </p>
+          </div>
+        )}
         {/* This is the whole point of the system: answer these without a phone call */}
         <div className="grid grid-cols-2 gap-3 mb-4">
           <StatCard icon={<ClipboardList size={18} />} label="Open Inquiries" value={String(openInquiriesCount)} tone="amber" onClick={() => onNavigate("inquiries")} />

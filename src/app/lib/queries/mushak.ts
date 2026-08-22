@@ -22,9 +22,13 @@ type MushakRow = {
   id: string;
   chalan_date: string;
   client_name: string;
+  client_tin: string | null;
   description: string;
   amount: string | number;
   vat_amount: string | number;
+  amount_in_words: string | null;
+  bank_branch: string | null;
+  deposit_date: string | null;
   invoice_id: string | null;
   notes: string;
   created_at: string;
@@ -40,9 +44,13 @@ function rowToMushak(r: MushakRow): MushakChalan {
     id: r.id,
     date: isoDate(r.chalan_date),
     clientName: r.client_name,
+    clientTin: r.client_tin ?? "",
     description: r.description,
     amount: dec(r.amount),
     vatAmount: dec(r.vat_amount),
+    amountInWords: r.amount_in_words ?? "",
+    bankBranch: r.bank_branch ?? "",
+    depositDate: r.deposit_date ? isoDate(r.deposit_date) : undefined,
   };
 }
 
@@ -93,9 +101,13 @@ export async function createMushak(
         id: draft.id ?? "",
         chalan_date: draft.date,
         client_name: draft.clientName,
+        client_tin: draft.clientTin || null,
         description: draft.description,
         amount: draft.amount,
         vat_amount: draft.vatAmount,
+        amount_in_words: draft.amountInWords || null,
+        bank_branch: draft.bankBranch || null,
+        deposit_date: draft.depositDate || null,
       })
       .select("*")
       .single();
@@ -114,9 +126,13 @@ export async function updateMushak(
     const dbPatch: Record<string, unknown> = {};
     if (patch.date !== undefined) dbPatch.chalan_date = patch.date;
     if (patch.clientName !== undefined) dbPatch.client_name = patch.clientName;
+    if (patch.clientTin !== undefined) dbPatch.client_tin = patch.clientTin || null;
     if (patch.description !== undefined) dbPatch.description = patch.description;
     if (patch.amount !== undefined) dbPatch.amount = patch.amount;
     if (patch.vatAmount !== undefined) dbPatch.vat_amount = patch.vatAmount;
+    if (patch.amountInWords !== undefined) dbPatch.amount_in_words = patch.amountInWords || null;
+    if (patch.bankBranch !== undefined) dbPatch.bank_branch = patch.bankBranch || null;
+    if (patch.depositDate !== undefined) dbPatch.deposit_date = patch.depositDate || null;
 
     const { data, error } = await supabase
       .from("mushak_chalans")

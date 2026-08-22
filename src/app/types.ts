@@ -185,7 +185,15 @@ export interface MushakChalan {
   id: string;
   date: string;
   clientName: string;
+  /** Optional — shown on the printed chalan as BIN/TIN. Not yet stored in DB. */
+  clientTin?: string;
   description: string;
   amount: number;
   vatAmount: number;
+  /** Optional override; falls back to the auto-computed English words. */
+  amountInWords?: string;
+  /** Optional — name of the bank + branch the deposit was made to. */
+  bankBranch?: string;
+  /** Optional — defaults to `date` when omitted. */
+  depositDate?: string;
 }

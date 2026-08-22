@@ -38,6 +38,7 @@
 import { createClient } from "@supabase/supabase-js";
 import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
+import ImageModule from "docxtemplater-image-module-free";
 import { corsHeaders } from "../_shared/cors.ts";
 
 // ---------------------------------------------------------------------------
@@ -164,6 +165,20 @@ Deno.serve(async (req: Request) => {
       // `{{name}}` gets parsed as `{` `{` `name` `}` `}` — overlapping
       // single-char tags.
       delimiters: { start: "{{", end: "}}" },
+      // The image module converts `{%sign.jpg}` tags inside the template
+      // into inline `<w:drawing>` pictures. `getImage` receives the tag name
+      // (the part between `{%` and `}`, e.g. `"sign.jpg"`) and must return
+      // either `null` (leave the tag unresolved) or `{ data: Uint8Array }`.
+      // The frontend sends a data URL under `data.signatureImageDataUrl` (or
+      // keyed by tag name directly); we decode it here.
+      modules: [
+        new ImageModule({
+          getImage: (tagValue: string): { data: Uint8Array } | null => {
+            return decodeImageTag(tagValue, data);
+          },
+          getSize: () => [200, 80], // px — final in-docx size of the picture
+        }),
+      ],
     });
     doc.render(data);
 
@@ -233,6 +248,47 @@ async function safeParseJson(req: Request): Promise<unknown | null> {
     if (!text) return null;
     return JSON.parse(text);
   } catch {
+    return null;
+  }
+}
+
+/**
+ * Decode an image payload for the docxtemplater image module.
+ *
+ * The template tag (e.g. `{%sign.jpg}`) yields `tagValue === "sign.jpg"`. The
+ * frontend may either:
+ *   1. Place the data URL under the same key in `data`:
+ *        data = { "sign.jpg": "data:image/png;base64,iVBORw0..." }
+ *   2. Use the conventional `signatureImageDataUrl` key regardless of tag:
+ *        data = { signatureImageDataUrl: "data:image/png;base64,..." }
+ *
+ * Accept either a `data:image/...;base64,...` URL or raw base64. Returns `null`
+ * when the image is missing or unparseable so docxtemplater falls back to its
+ * null-getter (an empty string) instead of throwing.
+ */
+function decodeImageTag(
+  tagValue: string,
+  data: Record<string, unknown>,
+): { data: Uint8Array } | null {
+  // Prefer a payload field keyed exactly by the tag name.
+  const fieldByTag = data[tagValue];
+  // Fall back to the conventional signature field.
+  const conventional = data["signatureImageDataUrl"];
+  const raw = (fieldByTag ?? conventional) as unknown;
+  if (typeof raw !== "string" || raw.length === 0) return null;
+
+  let base64 = raw;
+  const dataUrlMatch = raw.match(/^data:[^;]+;base64,(.+)$/);
+  if (dataUrlMatch) base64 = dataUrlMatch[1];
+
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { data: bytes };
+  } catch {
+    // Malformed base64 — skip the image rather than failing the whole render.
+    console.warn(`[generate-docx] could not decode image for tag "${tagValue}"`);
     return null;
   }
 }

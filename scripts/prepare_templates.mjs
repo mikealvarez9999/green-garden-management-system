@@ -49,15 +49,21 @@ const MIME =
 // (1) Map of every template we need to have in the bucket.
 // ---------------------------------------------------------------------------
 const TEMPLATES = [
+  // Landscaping + rental are now generated on the letterhead pad rather
+  // than relying on the user's hardcoded-row template. That gives us a
+  // docxtemplater `{#items}` loop so the line-item table grows to fit any
+  // number of items (previously capped at 2).
   {
     id: "landscaping",
     filename: "landscaping quotation template.docx",
-    generate: false,
+    generate: true,
+    builder: buildLandscapingOnLetterhead,
   },
   {
     id: "rental",
     filename: "plants rental quotation template.docx",
-    generate: false,
+    generate: true,
+    builder: buildRentalOnLetterhead,
   },
   {
     id: "letterhead",
@@ -155,6 +161,76 @@ function blank() {
   return `<w:p><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve"></w:t></w:r></w:p>`;
 }
 
+/**
+ * A 4-column table with a header row and a single template row that
+ * docxtemplater will repeat via `{#items}...{/items}`. Cell contents use
+ * `{{description}}`, `{{quantity}}`, `{{rate}}`, `{{amount}}` so the
+ * matching payload must be an array of those shapes.
+ */
+function lineItemsTable({ headers, widthsPct = [55, 15, 15, 15] }) {
+  // Widths sum to 5000 (the standard OOXML table width in 1/50 pt) — we
+  // make percentages explicit so columns stay aligned in Word.
+  const total = 5000;
+  const widths = widthsPct.map((p) => Math.round((p / 100) * total));
+  const gridCols = widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("");
+  const cellWidths = widths.map((w) => ` <w:tcW w:w="${w}" w:type="dxa"/>`).join("");
+  const headerCells = headers
+    .map(
+      (h, i) =>
+        `<w:tc>${cellWidths}<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="${i === 0 ? "left" : "center"}"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${escapeXml(h)}</w:t></w:r></w:p></w:tc>`,
+    )
+    .join("");
+  const templateRowCells = [
+    "{{description}}",
+    "{{quantity}}",
+    "{{rate}}",
+    "{{amount}}",
+  ]
+    .map(
+      (placeholder, i) =>
+        `<w:tc>${cellWidths}<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="${i === 0 ? "left" : "center"}"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${placeholder}</w:t></w:r></w:p></w:tc>`,
+    )
+    .join("");
+  return (
+    `<w:tbl>` +
+    `<w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/><w:insideH w:val="single" w:sz="4" w:color="000000"/><w:insideV w:val="single" w:sz="4" w:color="000000"/></w:tblBorders></w:tblPr>` +
+    `<w:tblGrid>${gridCols}</w:tblGrid>` +
+    `<w:tr>${headerCells}</w:tr>` +
+    `{#items}<w:tr>${templateRowCells}</w:tr>{/items}` +
+    `</w:tbl>`
+  );
+}
+
+/**
+ * Same idea as lineItemsTable but for the payments table — two columns
+ * (date, amount) and uses `{{date}}` / `{{amount}}` placeholders.
+ */
+function paymentsTable() {
+  const widths = [3000, 2000];
+  const gridCols = widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("");
+  const cellWidths = widths.map((w) => ` <w:tcW w:w="${w}" w:type="dxa"/>`).join("");
+  const headerCells = ["Date", "Amount"]
+    .map(
+      (h, i) =>
+        `<w:tc>${cellWidths}<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="${i === 0 ? "left" : "right"}"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${escapeXml(h)}</w:t></w:r></w:p></w:tc>`,
+    )
+    .join("");
+  const templateRowCells = ["{{date}}", "{{amount}}"]
+    .map(
+      (placeholder, i) =>
+        `<w:tc>${cellWidths}<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="${i === 0 ? "left" : "right"}"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${placeholder}</w:t></w:r></w:p></w:tc>`,
+    )
+    .join("");
+  return (
+    `<w:tbl>` +
+    `<w:tblPr><w:tblW w:w="5000" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/><w:insideH w:val="single" w:sz="4" w:color="000000"/><w:insideV w:val="single" w:sz="4" w:color="000000"/></w:tblBorders></w:tblPr>` +
+    `<w:tblGrid>${gridCols}</w:tblGrid>` +
+    `<w:tr>${headerCells}</w:tr>` +
+    `{#payments}<w:tr>${templateRowCells}</w:tr>{/payments}` +
+    `</w:tbl>`
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Letterhead overlay — base plumbing shared by invoice + mushak
 // ---------------------------------------------------------------------------
@@ -223,43 +299,47 @@ function overlayLetterhead(bodyXml) {
 
 // ---------------------------------------------------------------------------
 // Invoice — overlay on letterhead.
-// Placeholders: {invoice_id}, {issue_date}, {due_date}, {project_name},
-//               {client_address}, {line_items_table}, {subtotal},
-//               {vat_amount}, {total_amount}, {payments_table}, {notes}
+// Placeholders: {{invoice_id}}, {{issue_date}}, {{due_date}}, {{project_name}},
+//               {{client_address}}, {{subtotal}}, {{vat_amount}}, {{total_amount}},
+//               {{notes}},
+//               {#items} {{description}} {{quantity}} {{rate}} {{amount}} {/items},
+//               {#payments} {{date}} {{amount}} {/payments}
+//
+// The line items and payments are real OOXML <w:tbl> rows that docxtemplater
+// repeats once per array entry — no more fixed 2-row truncation.
 // ---------------------------------------------------------------------------
 function buildInvoiceOnLetterhead() {
   const body =
     blank() +
     para({ text: "INVOICE", bold: true, align: "center", size: 40 }) +
     blank() +
-    para({ text: "Invoice No: {invoice_id}", bold: true, size: 24 }) +
-    para({ text: "Issue Date: {issue_date}", size: 22 }) +
-    para({ text: "Due Date:  {due_date}", size: 22 }) +
+    para({ text: "Invoice No: {{invoice_id}}", bold: true, size: 24 }) +
+    para({ text: "Issue Date: {{issue_date}}", size: 22 }) +
+    para({ text: "Due Date:  {{due_date}}", size: 22 }) +
     blank() +
     para({ text: "Bill To:", bold: true, size: 24 }) +
-    para({ text: "{project_name}", size: 22 }) +
-    para({ text: "{client_address}", size: 22 }) +
+    para({ text: "{{project_name}}", size: 22 }) +
+    para({ text: "{{client_address}}", size: 22 }) +
     blank() +
-    para({ text: "Description", bold: true, size: 24 }) +
-    para({ text: "{line_items_table}", size: 22 }) +
+    lineItemsTable({ headers: ["Description", "Qty", "Rate", "Amount"] }) +
     blank() +
-    para({ text: "Subtotal: {subtotal}", size: 22 }) +
-    para({ text: "VAT (5%): {vat_amount}", size: 22 }) +
-    para({ text: "TOTAL:    {total_amount}", bold: true, size: 28 }) +
+    para({ text: "Subtotal: {{subtotal}}", size: 22 }) +
+    para({ text: "VAT (5%): {{vat_amount}}", size: 22 }) +
+    para({ text: "TOTAL:    {{total_amount}}", bold: true, size: 28 }) +
     blank() +
     para({ text: "Payments:", bold: true, size: 24 }) +
-    para({ text: "{payments_table}", size: 22 }) +
+    paymentsTable() +
     blank() +
-    para({ text: "Notes: {notes}", size: 22 }) +
+    para({ text: "Notes: {{notes}}", size: 22 }) +
     blank();
   return overlayLetterhead(body);
 }
 
 // ---------------------------------------------------------------------------
 // Mushak 6.3 — overlay on letterhead.
-// Placeholders: {chalan_id}, {date}, {client_name}, {client_tin},
-//               {description}, {tax_period}, {amount}, {vat_amount}, {total},
-//               {amount_in_words}, {bank_branch}, {deposit_date}
+// Placeholders: {{chalan_id}}, {{date}}, {{client_name}}, {{client_tin}},
+//               {{description}}, {{tax_period}}, {{amount}}, {{vat_amount}},
+//               {{total}}, {{amount_in_words}}, {{bank_branch}}, {{deposit_date}}
 // ---------------------------------------------------------------------------
 function buildMushakOnLetterhead() {
   const body =
@@ -271,29 +351,104 @@ function buildMushakOnLetterhead() {
       size: 20,
     }) +
     blank() +
-    para({ text: "Chalan No: {chalan_id}", bold: true, size: 24 }) +
-    para({ text: "Date:      {date}", size: 24 }) +
+    para({ text: "Chalan No: {{chalan_id}}", bold: true, size: 24 }) +
+    para({ text: "Date:      {{date}}", size: 24 }) +
     blank() +
-    para({ text: "Client / Assessee Name: {client_name}", size: 24 }) +
-    para({ text: "BIN / TIN:              {client_tin}", size: 24 }) +
+    para({ text: "Client / Assessee Name: {{client_name}}", size: 24 }) +
+    para({ text: "BIN / TIN:              {{client_tin}}", size: 24 }) +
     blank() +
     para({ text: "Nature of Payment:", bold: true, size: 24 }) +
-    para({ text: "{description}", size: 24 }) +
+    para({ text: "{{description}}", size: 24 }) +
     blank() +
-    para({ text: "Tax Period (Month-Year): {tax_period}", size: 24 }) +
+    para({ text: "Tax Period (Month-Year): {{tax_period}}", size: 24 }) +
     blank() +
-    para({ text: "Amount (BDT):   {amount}", bold: true, size: 28 }) +
-    para({ text: "VAT Amount:     {vat_amount}", bold: true, size: 28 }) +
-    para({ text: "Total (BDT):    {total}", bold: true, size: 32 }) +
+    para({ text: "Amount (BDT):   {{amount}}", bold: true, size: 28 }) +
+    para({ text: "VAT Amount:     {{vat_amount}}", bold: true, size: 28 }) +
+    para({ text: "Total (BDT):    {{total}}", bold: true, size: 32 }) +
     blank() +
-    para({ text: "Amount in words: {amount_in_words}", size: 24 }) +
+    para({ text: "Amount in words: {{amount_in_words}}", size: 24 }) +
     blank() +
     para({
       text: "Depositor Signature: __________________________",
       size: 22,
     }) +
-    para({ text: "Bank Name / Branch:  {bank_branch}", size: 22 }) +
-    para({ text: "Date of Deposit:     {deposit_date}", size: 22 });
+    para({ text: "Bank Name / Branch:  {{bank_branch}}", size: 22 }) +
+    para({ text: "Date of Deposit:     {{deposit_date}}", size: 22 });
+  return overlayLetterhead(body);
+}
+
+// ---------------------------------------------------------------------------
+// Landscaping quotation — overlay on letterhead.
+// Placeholders: {{date}}, {{recipient}}, {{address_line_1}}, {{address_line_2}},
+//   {{subject}}, {{total}}, {{vat}}, {{total_with_vat}}, {{amount_in_words}},
+//   {{point_1}}, {{point_2}}, {{point_3}}, {%sign.jpg} (image module),
+//   {#items} {{description}} {{quantity}} {{rate}} {{amount}} {/items}
+//
+// Image placeholders use docxtemplater's `{%tag}` image-tag syntax (handled
+// by the image module loaded inside the Edge Function).
+// ---------------------------------------------------------------------------
+function buildLandscapingOnLetterhead() {
+  const body =
+    blank() +
+    para({ text: "QUOTATION", bold: true, align: "center", size: 40 }) +
+    para({ text: "Landscaping Works", align: "center", size: 22 }) +
+    blank() +
+    para({ text: "Date:        {{date}}", size: 22 }) +
+    para({ text: "To:          {{recipient}}", size: 22 }) +
+    para({ text: "             {{address_line_1}}", size: 22 }) +
+    para({ text: "             {{address_line_2}}", size: 22 }) +
+    blank() +
+    para({ text: "Subject:     {{subject}}", bold: true, size: 22 }) +
+    blank() +
+    lineItemsTable({ headers: ["Description", "Qty", "Rate (BDT)", "Amount (BDT)"] }) +
+    blank() +
+    para({ text: "Subtotal:        {{total}}", size: 22 }) +
+    para({ text: "VAT (5%):        {{vat}}", size: 22 }) +
+    para({ text: "Total (BDT):     {{total_with_vat}}", bold: true, size: 28 }) +
+    blank() +
+    para({ text: "In words: {{amount_in_words}}", size: 22 }) +
+    blank() +
+    para({ text: "Terms & Conditions:", bold: true, size: 24 }) +
+    para({ text: "{{point_1}}", size: 22 }) +
+    para({ text: "{{point_2}}", size: 22 }) +
+    para({ text: "{{point_3}}", size: 22 }) +
+    blank() +
+    blank() +
+    para({ text: "Authorised Signature:", bold: true, size: 22 }) +
+    para({ text: "{%sign.jpg}", size: 22 });
+  return overlayLetterhead(body);
+}
+
+// ---------------------------------------------------------------------------
+// Plant rental quotation — overlay on letterhead.
+// Placeholders: {{date}}, {{recipient}}, {{address_line_1}}, {{address_line_2}},
+//   {{subject}}, {{monthly_rate}}, {%sign.jpg}
+//
+// No table loop — the rental template has a flat "rate" line instead of a
+// per-item table (the user only pays one monthly recurring amount).
+// ---------------------------------------------------------------------------
+function buildRentalOnLetterhead() {
+  const body =
+    blank() +
+    para({ text: "QUOTATION", bold: true, align: "center", size: 40 }) +
+    para({ text: "Indoor & Outdoor Plant Rental Service", align: "center", size: 22 }) +
+    blank() +
+    para({ text: "Date:        {{date}}", size: 22 }) +
+    para({ text: "To:          {{recipient}}", size: 22 }) +
+    para({ text: "             {{address_line_1}}", size: 22 }) +
+    para({ text: "             {{address_line_2}}", size: 22 }) +
+    blank() +
+    para({ text: "Subject:     {{subject}}", bold: true, size: 22 }) +
+    blank() +
+    para({
+      text: "Monthly rental rate (BDT): {{monthly_rate}}",
+      bold: true,
+      size: 28,
+    }) +
+    blank() +
+    blank() +
+    para({ text: "Authorised Signature:", bold: true, size: 22 }) +
+    para({ text: "{%sign.jpg}", size: 22 });
   return overlayLetterhead(body);
 }
 
