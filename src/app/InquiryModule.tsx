@@ -110,13 +110,25 @@ export function InquiryModule({
     }
   }
 
-  function handleSaveLineItems(items: QuotationLineItem[], termsNotes: string) {
+  function handleSaveLineItems(
+    items: QuotationLineItem[],
+    termsNotes: string,
+    extras?: Partial<Pick<QuotationVersion,
+      | "recipient" | "addressLine1" | "addressLine2" | "subject"
+      | "point1" | "point2" | "point3" | "amountInWords" | "signatureImageDataUrl"
+    >>,
+  ) {
     if (!selectedQuotationId) return;
     // Optimistic local edit — Phase 9 will wire this to updateQuotation().
     mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
       if (q.id !== selectedQuotationId) return q;
       const versions = [...q.versions];
-      versions[versions.length - 1] = { ...versions[versions.length - 1], lineItems: items, termsNotes };
+      versions[versions.length - 1] = {
+        ...versions[versions.length - 1],
+        lineItems: items,
+        termsNotes,
+        ...(extras ?? {}),
+      };
       return { ...q, versions };
     }));
     setRoute("quotation-preview");
@@ -323,8 +335,17 @@ export function InquiryModule({
       <QuotationBuilderScreen
         quotationId={selectedQuotation.id}
         version={live.version}
+        template={selectedQuotation.template}
         initialItems={live.lineItems}
         initialNotes={live.termsNotes}
+        initialRecipient={live.recipient ?? selectedInquiry?.clientName ?? ""}
+        initialAddressLine1={live.addressLine1 ?? ""}
+        initialAddressLine2={live.addressLine2 ?? ""}
+        initialPoint1={live.point1 ?? ""}
+        initialPoint2={live.point2 ?? ""}
+        initialPoint3={live.point3 ?? ""}
+        initialAmountInWords={live.amountInWords ?? ""}
+        initialSignatureImageDataUrl={live.signatureImageDataUrl}
         onBack={() => setRoute("detail")}
         onSave={handleSaveLineItems}
       />
@@ -485,66 +506,190 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function QuotationBuilderScreen({
-  quotationId, version, initialItems, initialNotes, onBack, onSave,
+  quotationId, version, template,
+  initialItems, initialNotes,
+  initialRecipient, initialAddressLine1, initialAddressLine2,
+  initialPoint1, initialPoint2, initialPoint3,
+  initialAmountInWords, initialSignatureImageDataUrl,
+  onBack, onSave,
 }: {
-  quotationId: string; version: number; initialItems: QuotationLineItem[]; initialNotes: string;
-  onBack: () => void; onSave: (items: QuotationLineItem[], notes: string) => void;
+  quotationId: string;
+  version: number;
+  template: Quotation["template"];
+  initialItems: QuotationLineItem[];
+  initialNotes: string;
+  initialRecipient: string;
+  initialAddressLine1: string;
+  initialAddressLine2: string;
+  initialPoint1: string;
+  initialPoint2: string;
+  initialPoint3: string;
+  initialAmountInWords: string;
+  initialSignatureImageDataUrl: string | undefined;
+  onBack: () => void;
+  onSave: (
+    items: QuotationLineItem[],
+    notes: string,
+    extras?: Partial<Pick<QuotationVersion,
+      | "recipient" | "addressLine1" | "addressLine2" | "subject"
+      | "point1" | "point2" | "point3" | "amountInWords" | "signatureImageDataUrl"
+    >>,
+  ) => void;
 }) {
   const [items, setItems] = useState<QuotationLineItem[]>(initialItems.length ? initialItems : []);
   const [notes, setNotes] = useState(initialNotes);
+  const [recipient, setRecipient] = useState(initialRecipient);
+  const [addressLine1, setAddressLine1] = useState(initialAddressLine1);
+  const [addressLine2, setAddressLine2] = useState(initialAddressLine2);
+  const [point1, setPoint1] = useState(initialPoint1);
+  const [point2, setPoint2] = useState(initialPoint2);
+  const [point3, setPoint3] = useState(initialPoint3);
+  const [amountInWords, setAmountInWords] = useState(initialAmountInWords);
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | undefined>(initialSignatureImageDataUrl);
 
   const addItem = () => setItems((prev) => [...prev, { id: `L${Date.now()}`, description: "", quantity: 1, rate: 0 }]);
   const updateItem = (id: string, patch: Partial<QuotationLineItem>) => setItems((prev) => prev.map((it) => it.id === id ? { ...it, ...patch } : it));
   const removeItem = (id: string) => setItems((prev) => prev.filter((it) => it.id !== id));
-  const total = items.reduce((sum, it) => sum + it.quantity * it.rate, 0);
+  const subtotal = items.reduce((sum, it) => sum + it.quantity * it.rate, 0);
+  const vat = Math.round(subtotal * 0.05);
+  const total = subtotal + vat;
+
+  const isRental = template === "rental";
+
+  function handleSignatureFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === "string") setSignatureDataUrl(result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function handleSave() {
+    onSave(items, notes, {
+      recipient,
+      addressLine1,
+      addressLine2,
+      point1,
+      point2,
+      point3,
+      amountInWords,
+      signatureImageDataUrl: signatureDataUrl,
+    });
+  }
 
   return (
     <div className="flex flex-col h-full">
       <AppBackBar title={`${quotationId} · v${version}`} onBack={onBack} />
       <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
-        <div className="flex flex-col gap-3 mb-4">
-          {items.map((it) => (
-            <div key={it.id} className="bg-white rounded-2xl p-3 border border-black/5">
-              <div className="flex items-start gap-2 mb-2">
-                <input
-                  value={it.description} onChange={(e) => updateItem(it.id, { description: e.target.value })}
-                  placeholder="Item description"
-                  className="flex-1 bg-[#F0F2F5] rounded-lg px-3 py-2 text-xs outline-none placeholder:text-[#9CA3AF]"
-                />
-                <button onClick={() => removeItem(it.id)} className="w-8 h-8 rounded-lg bg-[#FDECEA] flex items-center justify-center text-[#D32F2F] shrink-0">
-                  <Trash2 size={14} />
-                </button>
+
+        {/* Recipient block — printed in the .docx as {{recipient}}, {{address line 1/2}} */}
+        <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+          <p className="text-[11px] font-bold text-[#1A2332] uppercase tracking-wide mb-3">Recipient</p>
+          <Field label="Recipient / Company">
+            <input value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="e.g. Grameenphone Ltd" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+          </Field>
+          <div className="grid grid-cols-1 gap-3 mt-3">
+            <Field label="Address Line 1">
+              <input value={addressLine1} onChange={(e) => setAddressLine1(e.target.value)} placeholder="Street / area" className="w-full bg-[#F0F2F5] rounding-x rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+            </Field>
+            <Field label="Address Line 2">
+              <input value={addressLine2} onChange={(e) => setAddressLine2(e.target.value)} placeholder="City / postcode" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+            </Field>
+          </div>
+          <p className="text-[10px] text-[#9CA3AF] mt-2">
+            Subject (printed on document): <span className="font-bold text-[#374151]">
+              {isRental ? "Quotation for Plants Rental Service" : "Quotation for Landscaping"}
+            </span>
+          </p>
+        </div>
+
+        {/* Line items — printed as {{item 1/2}}, {{qty_*}}, {{rate_*}}, {{amount_*}} */}
+        <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+          <p className="text-[11px] font-bold text-[#1A2332] uppercase tracking-wide mb-3">Line Items</p>
+          <div className="flex flex-col gap-3">
+            {items.map((it, idx) => (
+              <div key={it.id} className="bg-[#F7F8FA] rounded-xl p-3 border border-black/5">
+                <div className="flex items-start gap-2 mb-2">
+                  <span className="w-6 h-6 rounded-md bg-[#2E7D32] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                    {idx + 1}
+                  </span>
+                  <input
+                    value={it.description} onChange={(e) => updateItem(it.id, { description: e.target.value })}
+                    placeholder={idx === 0 ? "Item 1 description" : idx === 1 ? "Item 2 description" : "Item description"}
+                    className="flex-1 bg-white rounded-lg px-3 py-2 text-xs outline-none placeholder:text-[#9CA3AF] border border-black/5"
+                  />
+                  <button onClick={() => removeItem(it.id)} className="w-8 h-8 rounded-lg bg-[#FDECEA] flex items-center justify-center text-[#D32F2F] shrink-0">
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Qty</label>
+                    <input type="number" value={it.quantity} onChange={(e) => updateItem(it.id, { quantity: Number(e.target.value) })} className="w-full bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
+                  </div>
+                  <div>
+                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Rate (৳)</label>
+                    <input type="number" value={it.rate} onChange={(e) => updateItem(it.id, { rate: Number(e.target.value) })} className="w-full bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
+                  </div>
+                  <div>
+                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Amount</label>
+                    <div className="bg-[#E8F5E9] rounded-lg px-2 py-1.5 text-xs font-bold text-[#2E7D2F]">{fmtBDT(it.quantity * it.rate)}</div>
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Qty</label>
-                  <input type="number" value={it.quantity} onChange={(e) => updateItem(it.id, { quantity: Number(e.target.value) })} className="w-full bg-[#F0F2F5] rounded-lg px-2 py-1.5 text-xs outline-none" />
-                </div>
-                <div>
-                  <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Rate (৳)</label>
-                  <input type="number" value={it.rate} onChange={(e) => updateItem(it.id, { rate: Number(e.target.value) })} className="w-full bg-[#F0F2F5] rounded-lg px-2 py-1.5 text-xs outline-none" />
-                </div>
-                <div>
-                  <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Amount</label>
-                  <div className="bg-[#E8F5E9] rounded-lg px-2 py-1.5 text-xs font-bold text-[#2E7D32]">{fmtBDT(it.quantity * it.rate)}</div>
-                </div>
-              </div>
+            ))}
+            <button onClick={addItem} className="border-2 border-dashed border-[#2E7D32]/30 rounded-xl py-2.5 text-xs font-bold text-[#2E7D32]">+ Add Line Item</button>
+          </div>
+        </div>
+
+        {/* Bullet points — printed as {{point 1/2/3}} (landscaping template only) */}
+        {!isRental && (
+          <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+            <p className="text-[11px] font-bold text-[#1A2332] uppercase tracking-wide mb-3">Terms / Bullet Points</p>
+            <div className="flex flex-col gap-2">
+              <input value={point1} onChange={(e) => setPoint1(e.target.value)} placeholder="Payment terms (50% advance, etc.)" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-xs outline-none placeholder:text-[#9CA3AF]" />
+              <input value={point2} onChange={(e) => setPoint2(e.target.value)} placeholder="Validity / warranty" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-xs outline-none placeholder:text-[#9CA3AF]" />
+              <input value={point3} onChange={(e) => setPoint3(e.target.value)} placeholder="Scope of work note" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-xs outline-none placeholder:text-[#9CA3AF]" />
             </div>
-          ))}
-          <button onClick={addItem} className="border-2 border-dashed border-[#2E7D32]/30 rounded-xl py-2.5 text-xs font-bold text-[#2E7D32]">+ Add Line Item</button>
+          </div>
+        )}
+
+        {/* Amount in words — printed as {{amount in words}} */}
+        {!isRental && (
+          <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+            <Field label="Amount in Words (override)">
+              <textarea value={amountInWords} onChange={(e) => setAmountInWords(e.target.value)} rows={2} placeholder={`Auto: ${fmtBDT(total)} Taka Only`} className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none resize-none placeholder:text-[#9CA3AF]" />
+            </Field>
+          </div>
+        )}
+
+        {/* Signature image — printed as {{sign.jpg}} (optional) */}
+        <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+          <Field label="Signature Image (optional)">
+            <input type="file" accept="image/*" onChange={handleSignatureFile} className="w-full text-xs text-[#6B7280] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#2E7D32] file:text-white file:font-bold file:cursor-pointer" />
+            {signatureDataUrl && (
+              <div className="mt-3 flex items-center gap-3">
+                <img src={signatureDataUrl} alt="Signature preview" className="h-12 rounded border border-black/5 bg-white" />
+                <button onClick={() => setSignatureDataUrl(undefined)} className="text-[11px] font-bold text-[#D32F2F]">Remove</button>
+              </div>
+            )}
+          </Field>
         </div>
 
         <Field label="Terms & Notes">
-          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Payment terms, validity, notes..." className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none resize-none placeholder:text-[#9CA3AF]" />
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Additional notes for the printed document..." className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none resize-none placeholder:text-[#9CA3AF]" />
         </Field>
 
         <div className="bg-[#1A2332] rounded-2xl p-4 mt-4 flex items-center justify-between">
-          <span className="text-xs font-bold text-white/70">Total</span>
+          <span className="text-xs font-bold text-white/70">{isRental ? "Monthly Rate" : "Total"}</span>
           <span className="text-lg font-bold text-white">{fmtBDT(total)}</span>
         </div>
       </div>
       <div className="px-5 py-4 border-t border-black/5 shrink-0">
-        <button onClick={() => onSave(items, notes)} disabled={items.length === 0} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20">
+        <button onClick={handleSave} disabled={items.length === 0} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3.5 font-bold text-sm shadow-md shadow-[#2E7D32]/20">
           Save & Preview
         </button>
       </div>

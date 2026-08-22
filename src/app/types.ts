@@ -22,7 +22,27 @@ export interface QuotationVersion {
   lineItems: QuotationLineItem[];
   termsNotes: string;
   status: "draft" | "sent" | "accepted" | "rejected";
-}
+
+  // ---- Editable placeholders (mirrors {{...}} tokens in the .docx templates) ----
+  /** Override the recipient name (defaults to inquiry.clientName). */
+  recipient?: string;
+  /** Address line 1 — printed above the "To:" block. */
+  addressLine1?: string;
+  /** Address line 2 — printed under addressLine1. */
+  addressLine2?: string;
+  /** Subject override (defaults to a fixed template-specific string). */
+  subject?: string;
+  /** Bullet point 1 (terms / conditions). */
+  point1?: string;
+  /** Bullet point 2. */
+  point2?: string;
+  /** Bullet point 3. */
+  point3?: string;
+  /** Amount in words (override; otherwise auto-computed from grand total). */
+  amountInWords?: string;
+  /** Optional base64 data URL of a signature image (for the sign.jpg placeholder). */
+  signatureImageDataUrl?: string;
+};
 
 export interface Quotation {
   id: string;

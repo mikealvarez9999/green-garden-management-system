@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   Leaf, Eye, EyeOff, ClipboardList, FolderKanban, Package, Receipt,
-  AlertTriangle, ArrowRight, TrendingUp, Clock,
+  AlertTriangle, ArrowRight, TrendingUp, Clock, Loader2, RefreshCw,
 } from "lucide-react";
 import { InquiryModule } from "./InquiryModule";
 import { ProjectsModule } from "./ProjectsModule";
@@ -39,6 +39,20 @@ export default function App() {
   useResource("procurement", listProcurementRequests);
   useResource("labour", listLabour);
   useResource("mushak", listMushak);
+
+  // Dashboard readiness: only render the dashboard once every channel it
+  // depends on has finished its first fetch. Sub-modules have their own
+  // internal loading states, so we keep this gate scoped to "home".
+  const dashboardChannels = [inquiriesR, projectsR, invoicesR, inventoryR];
+  const dashboardReady = dashboardChannels.every(
+    (r) => r.hydrated && !r.loading,
+  );
+  const dashboardError =
+    dashboardChannels.find((r) => r.hydrated && r.error)?.error ?? null;
+
+  function refreshDashboard() {
+    void Promise.all(dashboardChannels.map((r) => r.refresh()));
+  }
 
   async function handleLogout() {
     const res = await signOut();
@@ -142,6 +156,14 @@ export default function App() {
   const renderMain = () => {
     switch (activeTab) {
       case "home":
+        if (!dashboardReady) return <DashboardSkeleton />;
+        if (dashboardError)
+          return (
+            <DashboardErrorBanner
+              message={dashboardError}
+              onRetry={refreshDashboard}
+            />
+          );
         return (
           <HomeDashboard
             openInquiriesCount={openInquiriesCount}
@@ -228,6 +250,113 @@ function profileForNav(user: { email?: string | null; user_metadata?: Record<str
     email: user?.email ?? "admin@greengarden.local",
     avatar,
   };
+}
+
+// ─── Home Dashboard skeleton + error states ────────────────────────────────
+//
+// These render while the 5 channels the dashboard depends on (inquiries,
+// projects, invoices, inventory, suppliers) are still hydrating from
+// Supabase. We deliberately show shape, not content — the user sees the
+// final layout materialise, which is much less jarring than a flash of
+// "0/0/0" followed by real numbers.
+
+function SkeletonBar({ w = "w-full", h = "h-3" }: { w?: string; h?: string }) {
+  return <div className={`${w} ${h} rounded-md bg-[#EEF0F3] animate-pulse`} />;
+}
+
+function DashboardSkeleton() {
+  return (
+    <div className="flex flex-col h-full">
+      <div className="bg-white border-b border-black/5 px-5 pt-12 pb-5 md:pt-6 shrink-0">
+        <div className="flex items-center justify-between">
+          <div>
+            <SkeletonBar w="w-32" h="h-2" />
+            <div className="h-2" />
+            <SkeletonBar w="w-44" h="h-5" />
+          </div>
+          <div className="w-10 h-10 rounded-full bg-[#EEF0F3] animate-pulse md:hidden" />
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
+        <div className="flex items-center gap-2 text-[11px] font-bold text-[#9CA3AF] uppercase tracking-[0.18em] mb-3">
+          <Loader2 size={12} className="animate-spin" />
+          Loading your dashboard…
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="bg-white rounded-2xl p-4 border border-black/5">
+              <div className="w-9 h-9 rounded-xl bg-[#EEF0F3] animate-pulse mb-3" />
+              <SkeletonBar w="w-12" h="h-5" />
+              <div className="h-1.5" />
+              <SkeletonBar w="w-20" h="h-2" />
+            </div>
+          ))}
+        </div>
+
+        <div className="mb-4">
+          <div className="flex items-center justify-between mb-2">
+            <SkeletonBar w="w-28" h="h-3" />
+            <SkeletonBar w="w-12" h="h-2" />
+          </div>
+          <div className="flex flex-col gap-2">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="bg-white rounded-2xl p-3.5 border border-black/5 flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-[#EEF0F3] animate-pulse" />
+                <div className="flex-1">
+                  <SkeletonBar w="w-3/4" h="h-3" />
+                  <div className="h-1.5" />
+                  <SkeletonBar w="w-1/3" h="h-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DashboardErrorBanner({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-col h-full">
+      <div className="bg-white border-b border-black/5 px-5 pt-12 pb-5 md:pt-6 shrink-0">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-bold text-[#9CA3AF] uppercase tracking-[0.18em] mb-0.5">
+              Green Garden Agricultural Co.
+            </p>
+            <h1 className="text-[#1A2332] text-xl font-bold">Good morning, Raisul</h1>
+          </div>
+        </div>
+      </div>
+      <div className="flex-1 overflow-y-auto px-5 py-4" style={{ scrollbarWidth: "none" }}>
+        <div className="bg-[#FDECEA] rounded-2xl p-4 flex items-start gap-3">
+          <AlertTriangle size={18} className="text-[#D32F2F] shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="text-xs font-bold text-[#D32F2F] mb-0.5">
+              Couldn't load dashboard
+            </p>
+            <p className="text-[11px] text-[#B71C1C] mb-3">{message}</p>
+            <button
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 bg-[#D32F2F] text-white text-[11px] font-bold rounded-lg px-3 py-1.5 active:scale-[0.97] transition-transform"
+            >
+              <RefreshCw size={12} />
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // ─── Home Dashboard — rebuilt to reflect only what the system actually tracks ──

@@ -5,8 +5,12 @@
 //
 //   (1) Upload the .docx templates in the repo root to the private `templates`
 //       Storage bucket (Phase 7 reads from here).
-//   (2) If the Invoice / Mushak 6.3 templates are missing, generate them from
-//       scratch using `docxtemplater` + `pizzip`, then upload those too.
+//   (2) If the Invoice / Mushak 6.3 templates are missing, GENERATE THEM BY
+//       OVERLAYING a fresh body onto the user's `Green Garden Letterhead Pad
+//       (blank).docx` (the letterhead pad supplies the header / logo / page
+//       setup; we just insert an `<w:body>` invoice or mushak payload before
+//       the existing `<w:sectPr>`). This guarantees the letterhead appears on
+//       every printed page (Issue 4 fix).
 //
 // Run:
 //   npm run templates:prepare
@@ -19,7 +23,6 @@
 
 // Env vars loaded by `node --env-file=.env.local` (see package.json).
 import { createClient } from "@supabase/supabase-js";
-import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,8 +31,6 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
-const TEMPLATES_DIR = path.join(REPO_ROOT, "templates"); // generated templates land here
-
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const LOCAL_ONLY = process.argv.includes("--local-only");
@@ -67,13 +68,13 @@ const TEMPLATES = [
     id: "invoice",
     filename: "Green Garden Invoice Template.docx",
     generate: true,
-    builder: buildInvoiceTemplate,
+    builder: buildInvoiceOnLetterhead,
   },
   {
     id: "mushak",
     filename: "Mushak 6.3 VAT Chalan Template.docx",
     generate: true,
-    builder: buildMushakTemplate,
+    builder: buildMushakOnLetterhead,
   },
 ];
 
@@ -81,13 +82,13 @@ const TEMPLATES = [
 // Main
 // ---------------------------------------------------------------------------
 async function main() {
-  // Ensure the bucket exists. 0003_storage.sql already creates it; this is a
-  // safety net for new projects where the migration hasn't run.
-  const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
-    auth: { persistSession: false },
-  });
-
-  fs.mkdirSync(TEMPLATES_DIR, { recursive: true });
+  // In --local-only mode we don't need Supabase credentials at all — the
+  // script just writes the generated .docx files into the repo root.
+  const admin = LOCAL_ONLY
+    ? null
+    : createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+        auth: { persistSession: false },
+      });
 
   for (const t of TEMPLATES) {
     const localPath = path.join(REPO_ROOT, t.filename);
@@ -107,7 +108,7 @@ async function main() {
     }
 
     if (LOCAL_ONLY) {
-      console.log(`  ↷ skip upload (--local-only) ${t.filename}`);
+      console.log(`  → skip upload (--local-only) ${t.filename}`);
       continue;
     }
 
@@ -130,131 +131,8 @@ async function main() {
 }
 
 // ---------------------------------------------------------------------------
-// Template builders
+// Helpers — XML
 // ---------------------------------------------------------------------------
-// Each builder returns a Buffer of a fully-formed .docx file. The templates
-// are intentionally minimal: header / recipient / table-of-items / totals.
-// PizZip wraps everything; docxtemplater isn't actually needed to *generate*
-// (it's needed to *render*), so we manually compose document.xml so the output
-// opens cleanly in Word even before substitution.
-// ---------------------------------------------------------------------------
-
-/**
- * Build a minimal valid .docx file from a list of paragraphs.
- * Each paragraph is a { text, bold?, align? } triple.
- */
-function buildDocx(paragraphs) {
-  const zip = new PizZip();
-
-  const docXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
-    `<w:body>` +
-    paragraphs.map(paraToXml).join("") +
-    `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="1080" w:bottom="720" w:left="1080"/></w:sectPr>` +
-    `</w:body></w:document>`;
-
-  const stylesXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
-    `<w:docDefaults>` +
-    `<w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="Calibri" w:hAnsi="Calibri" w:cs="Times New Roman"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault>` +
-    `<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault>` +
-    `</w:docDefaults>` +
-    `<w:style w:type="paragraph" w:styleId="Normal" w:default="1">` +
-    `<w:name w:val="Normal"/>` +
-    `<w:qFormat/>` +
-    `</w:style>` +
-    `<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>` +
-    `<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>` +
-    `<w:style w:type="numbering" w:default="1" w:styleId="NoList"><w:name w:val="No List"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/></w:style>` +
-    `</w:styles>`;
-
-  const contentTypesXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-    `<Default Extension="xml" ContentType="application/xml"/>` +
-    `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
-    `<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>` +
-    `<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>` +
-    `<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>` +
-    `<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>` +
-    `</Types>`;
-
-  const relsXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
-    `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>` +
-    `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>` +
-    `</Relationships>`;
-
-  const docRelsXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-    `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>` +
-    `</Relationships>`;
-
-  const fontTableXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
-    `<w:font w:name="Calibri"><w:panose1 w:val="020F0502020204030204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font>` +
-    `<w:font w:name="Times New Roman"><w:panose1 w:val="02020603050405020304"/><w:charset w:val="00"/><w:family w:val="roman"/><w:pitch w:val="variable"/></w:font>` +
-    `</w:fonts>`;
-
-  // Word REQUIRES dcterms:created + dcterms:modified (ISO 8601, with TZ).
-  // Without them Word displays the file as "unreadable" and refuses to repair.
-  const nowIso = new Date().toISOString();
-  const coreXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ` +
-    `xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
-    `<dc:title>Green Garden Template</dc:title>` +
-    `<dc:subject></dc:subject>` +
-    `<dc:creator>Green Garden Co.</dc:creator>` +
-    `<cp:keywords></cp:keywords>` +
-    `<dc:description></dc:description>` +
-    `<cp:lastModifiedBy>Green Garden Co.</cp:lastModifiedBy>` +
-    `<cp:revision>1</cp:revision>` +
-    `<dcterms:created xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:created>` +
-    `<dcterms:modified xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:modified>` +
-    `<cp:contentStatus></cp:contentStatus>` +
-    `<cp:category></cp:category>` +
-    `</cp:coreProperties>`;
-
-  const appXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">` +
-    `<Application>Green Garden Co. Template Generator</Application>` +
-    `<AppVersion>16.0000</AppVersion>` +
-    `<Company>Green Garden Co.</Company>` +
-    `<DocSecurity>0</DocSecurity>` +
-    `<ScaleCrop>false</ScaleCrop>` +
-    `<SharedDoc>false</SharedDoc>` +
-    `<HyperlinksChanged>false</HyperlinksChanged>` +
-    `<LinksUpToDate>false</LinksUpToDate>` +
-    `</Properties>`;
-
-  zip.file("[Content_Types].xml", contentTypesXml);
-  zip.file("_rels/.rels", relsXml);
-  zip.file("word/document.xml", docXml);
-  zip.file("word/_rels/document.xml.rels", docRelsXml);
-  zip.file("word/styles.xml", stylesXml);
-  zip.file("word/fontTable.xml", fontTableXml);
-  zip.file("docProps/core.xml", coreXml);
-  zip.file("docProps/app.xml", appXml);
-
-  return zip.generate({ type: "nodebuffer" });
-}
-
-function paraToXml(p) {
-  const align = p.align ? `<w:pPr><w:jc w:val="${p.align}"/></w:pPr>` : "";
-  const bold = p.bold ? `<w:rPr><w:b/><w:sz w:val="${p.size ?? 28}"/></w:rPr>` : `<w:rPr><w:sz w:val="${p.size ?? 22}"/></w:rPr>`;
-  const escaped = escapeXml(p.text);
-  return `<w:p>${align}<w:r>${bold}<w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
-}
 
 function escapeXml(s) {
   return String(s)
@@ -263,72 +141,160 @@ function escapeXml(s) {
     .replace(/>/g, "&gt;");
 }
 
-// ---------------------------------------------------------------------------
-// Invoice template (Phase 8 — Letterhead + a table of line items + totals)
-// ---------------------------------------------------------------------------
-function buildInvoiceTemplate() {
-  const paragraphs = [
-    { text: "GREEN GARDEN AGRICULTURAL CO.", bold: true, align: "center", size: 36 },
-    { text: "Landscaping · Garden Design · Maintenance · Plant Rental", align: "center", size: 20 },
-    { text: " ", size: 22 },
-    { text: "INVOICE", bold: true, align: "center", size: 40 },
-    { text: " ", size: 22 },
-    { text: "Invoice No: {invoice_id}", bold: true, size: 24 },
-    { text: "Issue Date: {issue_date}", size: 22 },
-    { text: "Due Date:  {due_date}", size: 22 },
-    { text: " ", size: 22 },
-    { text: "Bill To:", bold: true, size: 24 },
-    { text: "{project_name}", size: 22 },
-    { text: "{client_address}", size: 22 },
-    { text: " ", size: 22 },
-    { text: "Description", bold: true, size: 24 },
-    { text: "{line_items_table}", size: 22 },
-    { text: " ", size: 22 },
-    { text: "Subtotal: {subtotal}", size: 22 },
-    { text: "VAT (5%): {vat_amount}", size: 22 },
-    { text: "TOTAL:    {total_amount}", bold: true, size: 28 },
-    { text: " ", size: 22 },
-    { text: "Payments:", bold: true, size: 24 },
-    { text: "{payments_table}", size: 22 },
-    { text: " ", size: 22 },
-    { text: "Notes: {notes}", size: 22 },
-  ];
-  return buildDocx(paragraphs);
+/** A single paragraph with optional bold and center alignment. */
+function para({ text, bold = false, align = "left", size = 22 }) {
+  const alignXml = align === "left" ? "" : `<w:pPr><w:jc w:val="${align}"/></w:pPr>`;
+  const rPr = bold
+    ? `<w:rPr><w:b/><w:sz w:val="${size}"/></w:rPr>`
+    : `<w:rPr><w:sz w:val="${size}"/></w:rPr>`;
+  return `<w:p>${alignXml}<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+}
+
+/** Plain paragraph (just line breaks / spacing). */
+function blank() {
+  return `<w:p><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve"></w:t></w:r></w:p>`;
 }
 
 // ---------------------------------------------------------------------------
-// Mushak 6.3 VAT Chalan template (Phase 8 — fixed government-style layout).
-// The actual Mushak 6.3 has a very specific layout prescribed by NBR; we render
-// only the user-filled fields here, with the rest of the form left blank for
-// printing on pre-printed NBR stationery.
+// Letterhead overlay — base plumbing shared by invoice + mushak
 // ---------------------------------------------------------------------------
-function buildMushakTemplate() {
-  const paragraphs = [
-    { text: "Mushak 6.3", bold: true, align: "center", size: 40 },
-    { text: "VAT Chalan (Bangladesh National Board of Revenue)", align: "center", size: 20 },
-    { text: " ", size: 22 },
-    { text: "Chalan No: {chalan_id}", bold: true, size: 24 },
-    { text: "Date:      {date}", size: 24 },
-    { text: " ", size: 22 },
-    { text: "Client / Assessee Name: {client_name}", size: 24 },
-    { text: "BIN / TIN:              {client_tin}", size: 24 },
-    { text: " ", size: 22 },
-    { text: "Nature of Payment:", bold: true, size: 24 },
-    { text: "{description}", size: 24 },
-    { text: " ", size: 22 },
-    { text: "Tax Period (Month-Year): {tax_period}", size: 24 },
-    { text: " ", size: 22 },
-    { text: "Amount (BDT):   {amount}", bold: true, size: 28 },
-    { text: "VAT Amount:     {vat_amount}", bold: true, size: 28 },
-    { text: "Total (BDT):    {total}", bold: true, size: 32 },
-    { text: " ", size: 22 },
-    { text: "Amount in words: {amount_in_words}", size: 24 },
-    { text: " ", size: 22 },
-    { text: "Depositor Signature: __________________________", size: 22 },
-    { text: "Bank Name / Branch:  {bank_branch}", size: 22 },
-    { text: "Date of Deposit:     {deposit_date}", size: 22 },
-  ];
-  return buildDocx(paragraphs);
+
+/**
+ * Clone the user's blank letterhead pad and inject a fresh document body
+ * between the existing `<w:body>` and `<w:sectPr>` tags, so the letterhead
+ * header (logo etc.) prints on every page.
+ *
+ * @param bodyXml Document body content (no <w:document>/<w:body> wrapper).
+ *                Must NOT include a trailing <w:sectPr>; we'll keep the
+ *                one from the original letterhead.
+ */
+function overlayLetterhead(bodyXml) {
+  const srcBytes = fs.readFileSync(
+    path.join(REPO_ROOT, "Green Garden Letterhead Pad (blank).docx"),
+  );
+  const zip = new PizZip(srcBytes);
+  const origDocXml = zip.file("word/document.xml").asText();
+
+  // OOXML structure: <w:document><w:body>...<w:sectPr>...</w:sectPr></w:body></w:document>
+  // The original letterhead has the sectPr as the LAST child of <w:body>.
+  // We keep everything up to and including <w:body>, then drop in `bodyXml`,
+  // then re-attach the original sectPr block (so header refs, page setup,
+  // margins, header logo all survive), then close </w:body></w:document>.
+  const bodyOpenIdx = origDocXml.indexOf("<w:body>");
+  const sectStartIdx = origDocXml.indexOf("<w:sectPr", bodyOpenIdx);
+  const sectEndIdx = origDocXml.indexOf("</w:sectPr>", sectStartIdx);
+  const bodyCloseIdx = origDocXml.indexOf("</w:body>", sectEndIdx);
+
+  if (
+    bodyOpenIdx < 0 ||
+    sectStartIdx < 0 ||
+    sectEndIdx < 0 ||
+    bodyCloseIdx < 0
+  ) {
+    throw new Error("[prepare_templates] malformed letterhead document.xml");
+  }
+
+  const sectPr = origDocXml.slice(sectStartIdx, sectEndIdx + "</w:sectPr>".length);
+  const head = origDocXml.slice(0, bodyOpenIdx + "<w:body>".length);
+  const tail = origDocXml.slice(bodyCloseIdx); // </w:body></w:document>
+
+  const newDocXml = head + bodyXml + sectPr + tail;
+
+  zip.file("word/document.xml", newDocXml);
+
+  // Touch core/app properties so Word doesn't show "needs recovery".
+  const nowIso = new Date().toISOString();
+  const coreXml = zip.file("docProps/core.xml").asText();
+  zip.file(
+    "docProps/core.xml",
+    coreXml
+      .replace(
+        /<dcterms:modified[^>]*>[^<]*<\/dcterms:modified>/,
+        `<dcterms:modified xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:modified>`,
+      )
+      .replace(
+        /<dcterms:created[^>]*>[^<]*<\/dcterms:created>/,
+        `<dcterms:created xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:created>`,
+      ),
+  );
+
+  return zip.generate({ type: "nodebuffer" });
+}
+
+// ---------------------------------------------------------------------------
+// Invoice — overlay on letterhead.
+// Placeholders: {invoice_id}, {issue_date}, {due_date}, {project_name},
+//               {client_address}, {line_items_table}, {subtotal},
+//               {vat_amount}, {total_amount}, {payments_table}, {notes}
+// ---------------------------------------------------------------------------
+function buildInvoiceOnLetterhead() {
+  const body =
+    blank() +
+    para({ text: "INVOICE", bold: true, align: "center", size: 40 }) +
+    blank() +
+    para({ text: "Invoice No: {invoice_id}", bold: true, size: 24 }) +
+    para({ text: "Issue Date: {issue_date}", size: 22 }) +
+    para({ text: "Due Date:  {due_date}", size: 22 }) +
+    blank() +
+    para({ text: "Bill To:", bold: true, size: 24 }) +
+    para({ text: "{project_name}", size: 22 }) +
+    para({ text: "{client_address}", size: 22 }) +
+    blank() +
+    para({ text: "Description", bold: true, size: 24 }) +
+    para({ text: "{line_items_table}", size: 22 }) +
+    blank() +
+    para({ text: "Subtotal: {subtotal}", size: 22 }) +
+    para({ text: "VAT (5%): {vat_amount}", size: 22 }) +
+    para({ text: "TOTAL:    {total_amount}", bold: true, size: 28 }) +
+    blank() +
+    para({ text: "Payments:", bold: true, size: 24 }) +
+    para({ text: "{payments_table}", size: 22 }) +
+    blank() +
+    para({ text: "Notes: {notes}", size: 22 }) +
+    blank();
+  return overlayLetterhead(body);
+}
+
+// ---------------------------------------------------------------------------
+// Mushak 6.3 — overlay on letterhead.
+// Placeholders: {chalan_id}, {date}, {client_name}, {client_tin},
+//               {description}, {tax_period}, {amount}, {vat_amount}, {total},
+//               {amount_in_words}, {bank_branch}, {deposit_date}
+// ---------------------------------------------------------------------------
+function buildMushakOnLetterhead() {
+  const body =
+    blank() +
+    para({ text: "Mushak 6.3", bold: true, align: "center", size: 40 }) +
+    para({
+      text: "VAT Chalan (Bangladesh National Board of Revenue)",
+      align: "center",
+      size: 20,
+    }) +
+    blank() +
+    para({ text: "Chalan No: {chalan_id}", bold: true, size: 24 }) +
+    para({ text: "Date:      {date}", size: 24 }) +
+    blank() +
+    para({ text: "Client / Assessee Name: {client_name}", size: 24 }) +
+    para({ text: "BIN / TIN:              {client_tin}", size: 24 }) +
+    blank() +
+    para({ text: "Nature of Payment:", bold: true, size: 24 }) +
+    para({ text: "{description}", size: 24 }) +
+    blank() +
+    para({ text: "Tax Period (Month-Year): {tax_period}", size: 24 }) +
+    blank() +
+    para({ text: "Amount (BDT):   {amount}", bold: true, size: 28 }) +
+    para({ text: "VAT Amount:     {vat_amount}", bold: true, size: 28 }) +
+    para({ text: "Total (BDT):    {total}", bold: true, size: 32 }) +
+    blank() +
+    para({ text: "Amount in words: {amount_in_words}", size: 24 }) +
+    blank() +
+    para({
+      text: "Depositor Signature: __________________________",
+      size: 22,
+    }) +
+    para({ text: "Bank Name / Branch:  {bank_branch}", size: 22 }) +
+    para({ text: "Date of Deposit:     {deposit_date}", size: 22 });
+  return overlayLetterhead(body);
 }
 
 // ---------------------------------------------------------------------------

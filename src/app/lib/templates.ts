@@ -57,6 +57,10 @@ export interface BuildContext {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
 const fmtBDT = (n: number) => `৳${(n ?? 0).toLocaleString("en-BD")}`;
 
 const fmtDate = (iso?: string) => {
@@ -66,37 +70,125 @@ const fmtDate = (iso?: string) => {
   return iso;
 };
 
+/**
+ * Pull line-item fields (with safe fallbacks). `idx` is 1-based because the
+ * .docx placeholders are `item 1`, `item 2`, etc.
+ */
+function pick(items: QuotationVersion["lineItems"], idx: number) {
+  const li = items[idx - 1];
+  return {
+    item: li?.description ?? "",
+    qty: li?.quantity ?? "",
+    rate: li ? fmtBDT(li.rate) : "",
+    amount: li ? fmtBDT(li.quantity * li.rate) : "",
+  };
+}
+
+/**
+ * Convert a non-negative number to a short English-style "amount in words"
+ * string (e.g. "৳ Six Hundred Twenty-Three Thousand Four Hundred Fifty-Only").
+ * Used when the quotation version doesn't override `amountInWords`.
+ */
+function numberToWordsEN(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const ones = [
+    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+    "Seventeen", "Eighteen", "Nineteen",
+  ];
+  const tens = [
+    "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy",
+    "Eighty", "Ninety",
+  ];
+
+  function underThousand(x: number): string {
+    if (x === 0) return "";
+    const h = Math.floor(x / 100);
+    const rem = x % 100;
+    const t = Math.floor(rem / 10);
+    const o = rem % 10;
+    const parts: string[] = [];
+    if (h) parts.push(ones[h] + " Hundred");
+    if (t === 1) parts.push(ones[10 + o]);
+    else if (t) parts.push(tens[t] + (o ? " " + ones[o] : ""));
+    else if (o) parts.push(ones[o]);
+    return parts.join(" ");
+  }
+
+  // 2-decimal places only matter for Taka.
+  const taka = Math.floor(n);
+  const paisa = Math.round((n - taka) * 100);
+  const crore = Math.floor(taka / 10000000);
+  const lakh = Math.floor((taka % 10000000) / 100000);
+  const thousand = Math.floor((taka % 100000) / 1000);
+  const rest = taka % 1000;
+
+  const parts: string[] = [];
+  if (crore) parts.push(underThousand(crore) + " Crore");
+  if (lakh) parts.push(underThousand(lakh) + " Lakh");
+  if (thousand) parts.push(underThousand(thousand) + " Thousand");
+  if (rest) parts.push(underThousand(rest));
+  const takaWords = parts.join(" ").trim() || "Zero";
+  const paisaWords = paisa > 0 ? " and " + underThousand(paisa) + " Paisa" : "";
+  return `${takaWords}${paisaWords} Taka Only`.replace(/\s+/g, " ").trim();
+}
+
 // ---------------------------------------------------------------------------
-// 1. Landscaping quotation (existing user template)
-// Placeholders: {amount_1}, {amount_2}, {date}, {qty_1}, {qty_2}, {rate_1},
-//               {rate_2}, {recipient}, {subject}, {total}, {vat}
+// Default fallback bullet points if the user hasn't customised them.
+// ---------------------------------------------------------------------------
+const DEFAULT_LANDSCAPING_POINTS = [
+  "Payment: 50% advance, 50% on completion.",
+  "Quotation valid for 15 days from the date of issue.",
+  "Workmanship warranty: 6 months from handover.",
+];
+
+// ---------------------------------------------------------------------------
+// 1. Landscaping quotation (user template).
+// Placeholders (21): {{date}}, {{recipient}}, {{address line 1}}, {{address line 2}},
+//   {{subject}}, {{item 1}}, {{qty_1}}, {{rate_1}}, {{amount_1}},
+//   {{item 2}}, {{qty_2}}, {{rate_2}}, {{amount_2}},
+//   {{total}}, {{vat}}, {{total+vat}}, {{amount in words}},
+//   {{point 1}}, {{point 2}}, {{point 3}}, {{sign.jpg}}
 // ---------------------------------------------------------------------------
 const landscapingBuilder: DataBuilder<Quotation> = (q, ctx) => {
   const latest = q.versions[q.versions.length - 1] as QuotationVersion | undefined;
   const items = latest?.lineItems ?? [];
-  const i1 = items[0];
-  const i2 = items[1];
+  const i1 = pick(items, 1);
+  const i2 = pick(items, 2);
+
   const subtotal = items.reduce((s, x) => s + x.quantity * x.rate, 0);
   const vat = Math.round(subtotal * 0.05);
-  const total = subtotal + vat;
+  const totalPlusVat = subtotal + vat;
+
   return {
     date: fmtDate(latest?.createdDate),
-    recipient: ctx?.client?.name ?? "",
-    subject: `${ctx?.project?.name ?? "Quotation"} — Landscaping`,
-    qty_1: i1?.quantity ?? "",
-    rate_1: i1 ? fmtBDT(i1.rate) : "",
-    amount_1: i1 ? fmtBDT(i1.quantity * i1.rate) : "",
-    qty_2: i2?.quantity ?? "",
-    rate_2: i2 ? fmtBDT(i2.rate) : "",
-    amount_2: i2 ? fmtBDT(i2.quantity * i2.rate) : "",
-    total: fmtBDT(total),
+    recipient: latest?.recipient ?? ctx?.client?.name ?? "",
+    "address line 1": latest?.addressLine1 ?? "",
+    "address line 2": latest?.addressLine2 ?? "",
+    subject: latest?.subject ?? "Quotation for Landscaping",
+    "item 1": i1.item,
+    qty_1: i1.qty,
+    rate_1: i1.rate,
+    amount_1: i1.amount,
+    "item 2": i2.item,
+    qty_2: i2.qty,
+    rate_2: i2.rate,
+    amount_2: i2.amount,
+    total: fmtBDT(subtotal),
     vat: fmtBDT(vat),
+    "total+vat": fmtBDT(totalPlusVat),
+    "amount in words": latest?.amountInWords ?? numberToWordsEN(totalPlusVat),
+    "point 1": latest?.point1 ?? DEFAULT_LANDSCAPING_POINTS[0],
+    "point 2": latest?.point2 ?? DEFAULT_LANDSCAPING_POINTS[1],
+    "point 3": latest?.point3 ?? DEFAULT_LANDSCAPING_POINTS[2],
+    "sign.jpg": latest?.signatureImageDataUrl ?? "",
   };
 };
 
 // ---------------------------------------------------------------------------
-// 2. Rental quotation (existing user template)
-// Placeholders: {date}, {rate}, {recipient}, {subject}
+// 2. Rental quotation (user template).
+// Placeholders (7): {{date}}, {{recipient}}, {{address line 1}}, {{address line 2}},
+//   {{subject}}, {{rate}}, {{sign.jpg}}
 // ---------------------------------------------------------------------------
 const rentalBuilder: DataBuilder<Quotation> = (q, ctx) => {
   const latest = q.versions[q.versions.length - 1] as QuotationVersion | undefined;
@@ -104,9 +196,12 @@ const rentalBuilder: DataBuilder<Quotation> = (q, ctx) => {
   const monthlyRate = items.reduce((s, x) => s + x.quantity * x.rate, 0);
   return {
     date: fmtDate(latest?.createdDate),
-    recipient: ctx?.client?.name ?? "",
-    subject: `${ctx?.project?.name ?? "Plant rental"} — Monthly`,
+    recipient: latest?.recipient ?? ctx?.client?.name ?? "",
+    "address line 1": latest?.addressLine1 ?? "",
+    "address line 2": latest?.addressLine2 ?? "",
+    subject: latest?.subject ?? "Quotation for Plants Rental Service",
     rate: fmtBDT(monthlyRate),
+    "sign.jpg": latest?.signatureImageDataUrl ?? "",
   };
 };
 

@@ -2,8 +2,8 @@
 // generate-docx — Supabase Edge Function
 // -----------------------------------------------------------------------------
 // Renders a .docx template from the private `templates` Storage bucket by
-// substituting placeholders with caller-supplied data, then streams the
-// resulting .docx back as a binary download.
+// substituting placeholders with caller-supplied data, then returns the
+// rendered file base64-encoded inside a JSON envelope.
 //
 // Request:
 //   POST /functions/v1/generate-docx
@@ -15,12 +15,21 @@
 //           "data":       { ...placeholders to substitute... } }
 //
 // Response:
-//   200 OK   — application/vnd.openxmlformats-officedocument.wordprocessingml.document
-//              (binary .docx attachment)
+//   200 OK   — application/json
+//              { "data": "<base64 .docx bytes>", "filename": "<name>.docx" }
 //   400      — bad request shape
 //   401      — missing or invalid JWT
 //   404      — template not found in Storage
 //   500      — render error
+//
+// Why JSON + base64 instead of `Content-Type: application/vnd...docx`?
+//   supabase-js (functions-js) auto-decodes responses by Content-Type:
+//     application/json          → response.json()           (recognized)
+//     application/octet-stream  → response.blob()            (recognized)
+//     anything else             → response.text()            ⚠ corrupts binary
+//   The `.docx` MIME is not in the recognized list, so supabase-js would
+//   UTF-8 decode the raw zip bytes and hand the client a corrupted string.
+//   Wrapping the bytes in base64 + JSON side-steps the issue entirely.
 //
 // Phase 7 deliverable. Phase 9 wires the frontend "Export DOCX" buttons.
 // =============================================================================
@@ -149,6 +158,12 @@ Deno.serve(async (req: Request) => {
       linebreaks: true,
       // Don't throw on missing keys — Phase 8 templates may have optional fields.
       nullGetter: () => "",
+      // Default delimiters in docxtemplater are `{` and `}`, but every
+      // Green Garden template uses `{{` and `}}` (Mustache-style). Passing
+      // them explicitly avoids a "duplicate open tag" lexer error where
+      // `{{name}}` gets parsed as `{` `{` `name` `}` `}` — overlapping
+      // single-char tags.
+      delimiters: { start: "{{", end: "}}" },
     });
     doc.render(data);
 
@@ -157,18 +172,39 @@ Deno.serve(async (req: Request) => {
       compression: "DEFLATE",
     });
 
-    // 8. Stream back as a downloadable attachment.
+    // 8. Stream back as a base64-encoded JSON payload.
+    //
+    //    Why JSON + base64 instead of `Content-Type: application/vnd...docx`?
+    //    supabase-js (functions-js) auto-decodes responses by Content-Type:
+    //      - application/json  → response.json()
+    //      - application/octet-stream / application/pdf → response.blob()
+    //      - everything else   → response.text()   ⚠ corrupts binary bytes
+    //    The `.docx` MIME is not in the recognized list, so supabase-js would
+    //    decode the raw bytes as UTF-8 text and hand the client a corrupted
+    //    string. Returning a small JSON `{ "data": "<base64>" }` envelope
+    //    avoids the round-trip entirely and is decoded cleanly on the client.
     const downloadName = (filename && String(filename).endsWith(".docx"))
       ? String(filename)
       : `${templateId}.docx`;
 
-    return new Response(out, {
+    let base64 = "";
+    {
+      // Chunked base64 to avoid blowing the stack on large docs.
+      const CHUNK = 0x8000;
+      const bytes = new Uint8Array(out);
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        base64 += String.fromCharCode(
+          ...bytes.subarray(i, Math.min(i + CHUNK, bytes.length)),
+        );
+      }
+      base64 = btoa(base64);
+    }
+
+    return new Response(JSON.stringify({ data: base64, filename: downloadName }), {
       status: 200,
       headers: {
         ...corsHeaders,
-        "Content-Type":
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition": `attachment; filename="${downloadName}"`,
+        "Content-Type": "application/json",
         "Cache-Control": "no-store",
       },
     });

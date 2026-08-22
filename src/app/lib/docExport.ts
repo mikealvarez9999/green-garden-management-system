@@ -1,24 +1,29 @@
 // =============================================================================
 // Document Export — client-side bridge to the `generate-docx` Edge Function
 // -----------------------------------------------------------------------------
-// Phase 9 wires every "Export" button to this helper. It:
-//   1. Calls `supabase.functions.invoke("generate-docx", { body })`.
-//   2. The Edge Function authenticates the user via their session JWT, reads
-//      the matching .docx template from the `templates` Storage bucket, runs
+// Phase 9 wires every "Export" button to this helper. The flow:
+//   1. We POST `{ templateId, data, filename? }` to the Edge Function.
+//   2. The function authenticates the user via their session JWT, reads the
+//      matching .docx template from the `templates` Storage bucket, runs
 //      docxtemplater with the supplied placeholder payload, and returns the
-//      filled file bytes (`Content-Type: application/vnd.openxmlformats-…`).
-//   3. We wrap those bytes in a Blob, create an object URL, and trigger a
-//      browser download via a synthetic `<a>` click.
+//      rendered file base64-encoded inside a JSON envelope:
+//          { "data": "<base64 .docx bytes>", "filename": "<name>.docx" }
+//   3. We decode the base64, wrap the bytes in a Blob, create an object URL,
+//      and trigger a browser download via a synthetic `<a>` click.
 //   4. Errors at any stage are normalised into `{ ok: false, message }` so the
 //      UI can show a single error banner instead of `try/catch` plumbing per
 //      button.
 //
-// Why a single helper?
-//   - Keeps `supabase.functions.invoke` configuration (responseType, headers)
-//     in one place.
-//   - Centralises filename resolution (template defaultFilename vs caller
-//     override) so the UI doesn't need to know template ids.
-//   - Makes adding analytics, retries, or telemetry trivial later.
+// Why JSON + base64 instead of streaming raw `.docx` bytes back?
+//   supabase-js (`functions-js`) auto-decodes responses by Content-Type:
+//     application/json          → response.json()           (recognized)
+//     application/octet-stream  → response.blob()            (recognized)
+//     application/pdf           → response.blob()            (recognized)
+//     anything else             → response.text()            ⚠ corrupts binary
+//   The `.docx` MIME (`application/vnd.openxmlformats-officedocument.…`) is
+//   not in the recognized list, so supabase-js would UTF-8 decode the raw
+//   zip bytes and hand the client a corrupted string. Wrapping the bytes in
+//   base64 + JSON side-steps the issue entirely and is decoded cleanly here.
 // =============================================================================
 
 import { supabase } from "./supabase";
@@ -42,7 +47,7 @@ export type ExportResult =
  */
 export async function exportDocument(req: ExportRequest): Promise<ExportResult> {
   try {
-    const { data, error } = await supabase.functions.invoke<ArrayBuffer>("generate-docx", {
+    const { data, error } = await supabase.functions.invoke<Envelope>("generate-docx", {
       body: {
         templateId: req.templateId,
         data: req.data,
@@ -59,10 +64,16 @@ export async function exportDocument(req: ExportRequest): Promise<ExportResult> 
       return { ok: false, message: "Empty response from the document service." };
     }
 
-    // supabase-js may return the body as ArrayBuffer (binary) or, in some
-    // versions, as a base64 string. Normalise to a Uint8Array first.
-    const bytes = toBytes(data);
-    const filename = req.filename ?? `${req.templateId}.docx`;
+    // The Edge Function returns `{ data: "<base64>", filename: "<name>" }`
+    // because supabase-js auto-decodes responses by Content-Type and would
+    // otherwise mangle the raw .docx bytes as UTF-8 text.
+    const envelope = unwrapEnvelope(data);
+    if (!envelope) {
+      return { ok: false, message: "Unexpected response shape from document service." };
+    }
+
+    const bytes = decodeBase64(envelope.data);
+    const filename = req.filename ?? envelope.filename ?? `${req.templateId}.docx`;
 
     triggerBrowserDownload(bytes, filename);
     return { ok: true, filename };
@@ -76,25 +87,54 @@ export async function exportDocument(req: ExportRequest): Promise<ExportResult> 
 // Internals
 // -----------------------------------------------------------------------------
 
-/** Coerce various shapes supabase-js might return into a Uint8Array. */
-function toBytes(data: ArrayBuffer | Uint8Array | string): Uint8Array {
-  if (data instanceof Uint8Array) return data;
-  if (typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer) {
-    return new Uint8Array(data);
+/** Response envelope returned by the `generate-docx` Edge Function. */
+interface Envelope {
+  data: string; // base64-encoded .docx bytes
+  filename: string;
+}
+
+/**
+ * supabase-js delivers the function response as whatever object `response.json()`
+ * produced. The function is required to return a top-level JSON object so this
+ * is almost always `{ data, filename }` directly, but we tolerate:
+ *   - an already-decoded `Uint8Array` (older Edge Function shape)
+ *   - a string body (fallback for the misconfigured .docx MIME)
+ */
+function unwrapEnvelope(data: unknown): Envelope | null {
+  if (!data || typeof data !== "object") return null;
+
+  // Preferred shape: { data: "<base64>", filename: "<name>" }.
+  const obj = data as Partial<Envelope>;
+  if (typeof obj.data === "string" && obj.data.length > 0) {
+    return {
+      data: obj.data,
+      filename: typeof obj.filename === "string" ? obj.filename : "document.docx",
+    };
   }
-  if (typeof data === "string") {
-    // Could be plain text; try base64 first, fall back to UTF-8.
-    try {
-      const bin = atob(data);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
-    } catch {
-      return new TextEncoder().encode(data);
+
+  // Legacy / fallback: the response body was the raw base64 string itself.
+  if (typeof (data as { toString?: () => string }).toString === "function") {
+    const s = String(data);
+    if (looksLikeBase64(s)) {
+      return { data: s, filename: "document.docx" };
     }
   }
-  // Last resort: empty file.
-  return new Uint8Array(0);
+
+  return null;
+}
+
+/** Cheap pre-check: base64 chars + length multiple of 4. */
+function looksLikeBase64(s: string): boolean {
+  if (s.length === 0 || s.length % 4 !== 0) return false;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(s);
+}
+
+/** Strict base64 → Uint8Array. Throws on invalid input. */
+function decodeBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 /** Synthesize a click on a temporary anchor to start a download. */
