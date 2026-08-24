@@ -40,3 +40,6 @@ Thumbs.db
 # misc
 *.log
 Green_Garden_SRS.md
+
+# supabase local state
+supabase/.temp/
