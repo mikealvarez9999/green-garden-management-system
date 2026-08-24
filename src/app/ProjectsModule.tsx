@@ -3,12 +3,13 @@ import {
   Search, ChevronRight, MapPin, User, Calendar, FileText, Flag,
   ShoppingCart, Users, Receipt, CheckCircle2, Clock, FileCheck, Paperclip,
 } from "lucide-react";
-import { AppBackBar, EmptyState, StatusPill, type AppTab } from "./components/AppChrome";
+import { AppBackBar, EmptyState, StatusPill, ModalShell, type AppTab } from "./components/AppChrome";
 import { useResource, mutateResource } from "./lib/useResource";
 import {
   listProjects, listProcurementRequests, listLabour, listInvoices,
+  updateProject, upsertClientPO,
 } from "./lib/queries";
-import type { Project, ProjectStatus } from "./types";
+import type { Project, ProjectStatus, Milestone } from "./types";
 
 type Route = "list" | "detail";
 type DetailTab = "overview" | "milestones" | "procurement" | "labour" | "invoices";
@@ -48,6 +49,8 @@ export function ProjectsModule({
   const [selectedId, setSelectedId] = useState<string | null>(focusProjectId ?? null);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [search, setSearch] = useState("");
+  const [showCPOModal, setShowCPOModal] = useState(false);
+  const [showMilestoneEdit, setShowMilestoneEdit] = useState(false);
 
   // Consume the incoming focus request once, so a later plain tab-click
   // (bottom nav) doesn't re-trigger the same jump-to-detail behaviour.
@@ -63,20 +66,67 @@ export function ProjectsModule({
     setRoute("detail");
   }
 
-  function updateStatus(status: ProjectStatus) {
+  async function updateStatus(status: ProjectStatus) {
     if (!selectedId) return;
-    // Optimistic local edit — Phase 9 will wire this to updateProject().
+    const prev = projects.find((p) => p.id === selectedId)?.status;
     mutateResource("projects", (ps: Project[]) => ps.map((p) =>
       p.id === selectedId ? { ...p, status } : p,
     ));
+    const res = await updateProject(selectedId, { status });
+    if (res.error) {
+      if (prev) mutateResource("projects", (ps: Project[]) => ps.map((p) => p.id === selectedId ? { ...p, status: prev } : p));
+      console.error("[projects] updateStatus failed:", res.error.message);
+    } else {
+      await projectsR.refresh();
+    }
   }
 
-  function updateSupervisor(supervisor: string) {
+  async function updateSupervisor(supervisor: string) {
     if (!selectedId) return;
-    // Optimistic local edit — Phase 9 will wire this to updateProject().
+    const prev = projects.find((p) => p.id === selectedId)?.supervisor;
     mutateResource("projects", (ps: Project[]) => ps.map((p) =>
       p.id === selectedId ? { ...p, supervisor } : p,
     ));
+    const res = await updateProject(selectedId, { supervisor });
+    if (res.error) {
+      if (prev !== undefined) mutateResource("projects", (ps: Project[]) => ps.map((p) => p.id === selectedId ? { ...p, supervisor: prev } : p));
+      console.error("[projects] updateSupervisor failed:", res.error.message);
+    } else {
+      await projectsR.refresh();
+    }
+  }
+
+  async function handleSaveCPO(poNumber: string, date: string, fileAttached: boolean) {
+    if (!selectedId) return;
+    const res = await upsertClientPO(selectedId, { poNumber, date, fileAttached });
+    if (res.error) {
+      console.error("[projects] upsertClientPO failed:", res.error.message);
+      return;
+    }
+    await projectsR.refresh();
+    setShowCPOModal(false);
+  }
+
+  async function handleSaveMilestones(newMilestones: Milestone[]) {
+    if (!selectedId) return;
+    const sum = newMilestones.reduce((s, m) => s + m.percentage, 0);
+    if (Math.abs(sum - 100) > 0.01) {
+      console.error("[projects] milestones must sum to 100%");
+      return;
+    }
+    for (const m of newMilestones) {
+      if (!m.label.trim() || m.percentage <= 0 || m.percentage > 100) {
+        console.error("[projects] invalid milestone", m);
+        return;
+      }
+    }
+    const res = await updateProject(selectedId, { milestones: newMilestones });
+    if (res.error) {
+      console.error("[projects] update milestones failed:", res.error.message);
+      return;
+    }
+    await projectsR.refresh();
+    setShowMilestoneEdit(false);
   }
 
   // ── LIST ──────────────────────────────────────────────────────────────────
@@ -161,9 +211,37 @@ export function ProjectsModule({
 
               <div className="bg-white rounded-2xl p-4 border border-black/5">
                 <p className="text-xs font-bold text-[#1A2332] mb-2">Supervisor</p>
-                <select value={selected.supervisor} onChange={(e) => updateSupervisor(e.target.value)} className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none">
-                  {["Abdul Karim", "Rafiqul Islam", "Jashim Uddin", "Other"].map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                {(() => {
+                  const OPTIONS = ["Abdul Karim", "Rafiqul Islam", "Jashim Uddin"];
+                  const isCustom = selected.supervisor !== "" && !OPTIONS.includes(selected.supervisor) && selected.supervisor !== "Other";
+                  const selectValue = isCustom || selected.supervisor === "Other" ? "Other" : selected.supervisor;
+                  return (
+                    <>
+                      <select
+                        value={selectValue}
+                        onChange={(e) => {
+                          if (e.target.value === "Other") {
+                            if (!isCustom) updateSupervisor("");
+                          } else {
+                            updateSupervisor(e.target.value);
+                          }
+                        }}
+                        className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none"
+                      >
+                        {OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                        <option value="Other">Other (enter name)</option>
+                      </select>
+                      {(isCustom || selectValue === "Other") && (
+                        <input
+                          value={isCustom ? selected.supervisor : ""}
+                          onChange={(e) => updateSupervisor(e.target.value)}
+                          placeholder="Enter supervisor name"
+                          className="w-full mt-2 bg-white border border-black/10 rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]"
+                        />
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="bg-white rounded-2xl p-4 border border-black/5">
@@ -178,7 +256,10 @@ export function ProjectsModule({
               </div>
 
               <div className="bg-white rounded-2xl p-4 border border-black/5">
-                <p className="text-xs font-bold text-[#1A2332] mb-2">Client Purchase Order</p>
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-xs font-bold text-[#1A2332]">Client Purchase Order</p>
+                  <button onClick={() => setShowCPOModal(true)} className="text-[11px] font-bold text-[#2E7D32]">{selected.clientPO ? "Edit" : "Record PO"}</button>
+                </div>
                 {selected.clientPO ? (
                   <div className="flex items-center justify-between bg-[#F7F8FA] rounded-xl p-3">
                     <div>
@@ -191,14 +272,25 @@ export function ProjectsModule({
                   <p className="text-xs text-[#9CA3AF]">No PO recorded yet.</p>
                 )}
               </div>
+              {showCPOModal && selected && (
+                <CPOModal
+                  initial={selected.clientPO}
+                  onClose={() => setShowCPOModal(false)}
+                  onSave={handleSaveCPO}
+                />
+              )}
             </div>
           )}
 
           {detailTab === "milestones" && selected.billingType === "one-time" && (
             <div className="flex flex-col gap-3">
               <div className="bg-white rounded-2xl p-4 border border-black/5">
-                <p className="text-xs font-bold text-[#1A2332] mb-3">Contract Value</p>
+                <div className="flex items-center justify-between mb-3">
+                  <p className="text-xs font-bold text-[#1A2332]">Contract Value</p>
+                  <button onClick={() => setShowMilestoneEdit(true)} className="text-[11px] font-bold text-[#2E7D32]">Edit Milestones</button>
+                </div>
                 <p className="text-xl font-bold text-[#2E7D32]">{fmtBDT(selected.contractValue)}</p>
+                <p className="text-[10px] text-[#9CA3AF] mt-1">Milestones must sum to 100%</p>
               </div>
               {selected.milestones.map((m) => (
                 <div key={m.id} className="bg-white rounded-2xl p-4 border border-black/5">
@@ -212,6 +304,13 @@ export function ProjectsModule({
                   )}
                 </div>
               ))}
+              {showMilestoneEdit && (
+                <MilestoneEditModal
+                  milestones={selected.milestones}
+                  onClose={() => setShowMilestoneEdit(false)}
+                  onSave={handleSaveMilestones}
+                />
+              )}
             </div>
           )}
 
@@ -283,4 +382,74 @@ export function ProjectsModule({
   }
 
   return null;
+}
+
+function CPOModal({ initial, onClose, onSave }: { initial?: { poNumber: string; date: string; fileAttached: boolean }; onClose: () => void; onSave: (poNumber: string, date: string, fileAttached: boolean) => void }) {
+  const [poNumber, setPoNumber] = useState(initial?.poNumber ?? "");
+  const [date, setDate] = useState(initial?.date ?? new Date().toISOString().slice(0, 10));
+  const [fileAttached, setFileAttached] = useState(initial?.fileAttached ?? false);
+  const canSave = poNumber.trim() && date;
+  return (
+    <ModalShell
+      title={initial ? "Edit Client PO" : "Record Client PO"}
+      onClose={onClose}
+      footer={<button onClick={() => onSave(poNumber.trim(), date, fileAttached)} disabled={!canSave} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3 font-bold text-sm">Save PO</button>}
+    >
+      <div className="flex flex-col gap-3">
+        <div>
+          <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">PO Number</label>
+          <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} placeholder="e.g. PO-2026-001" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">PO Date</label>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none" />
+        </div>
+        <label className="flex items-center gap-2 text-xs text-[#374151]">
+          <input type="checkbox" checked={fileAttached} onChange={(e) => setFileAttached(e.target.checked)} className="accent-[#2E7D32]" />
+          File attached (scanned copy uploaded)
+        </label>
+      </div>
+    </ModalShell>
+  );
+}
+
+function MilestoneEditModal({ milestones, onClose, onSave }: { milestones: Milestone[]; onClose: () => void; onSave: (m: Milestone[]) => void }) {
+  const [rows, setRows] = useState<Milestone[]>(() => milestones.map((m) => ({ ...m })));
+  const sum = rows.reduce((s, r) => s + (Number(r.percentage) || 0), 0);
+  const sumInvalid = Math.abs(sum - 100) > 0.01;
+  const canSave = rows.length > 0 && !sumInvalid && rows.every((r) => r.label.trim() && r.percentage > 0 && r.percentage <= 100);
+
+  const updateRow = (id: string, patch: Partial<Milestone>) => setRows((prev) => prev.map((r) => r.id === id ? { ...r, ...patch } : r));
+  const addRow = () => setRows((prev) => [...prev, { id: `M${Date.now()}`, label: "New Milestone", percentage: 10, status: "pending" }]);
+  const removeRow = (id: string) => setRows((prev) => prev.filter((r) => r.id !== id));
+
+  return (
+    <ModalShell
+      title="Edit Milestones"
+      onClose={onClose}
+      footer={
+        <div className="flex flex-col gap-2">
+          {sumInvalid && <p className="text-[11px] text-[#D32F2F]">Percentages must sum to 100% (now {sum}%).</p>}
+          <button onClick={() => onSave(rows)} disabled={!canSave} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3 font-bold text-sm">Save Milestones</button>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        {rows.map((r) => (
+          <div key={r.id} className="bg-[#F7F8FA] rounded-xl p-3 border border-black/5">
+            <div className="flex gap-2 mb-2">
+              <input value={r.label} onChange={(e) => updateRow(r.id, { label: e.target.value })} placeholder="Label" className="flex-1 bg-white rounded-lg px-3 py-2 text-xs outline-none border border-black/5" />
+              <button onClick={() => removeRow(r.id)} className="w-8 h-8 rounded-lg bg-[#FDECEA] flex items-center justify-center text-[#D32F2F] text-xs">×</button>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] text-[#6B7280] font-bold">%</label>
+              <input type="number" value={r.percentage} onChange={(e) => updateRow(r.id, { percentage: Number(e.target.value) })} className="w-24 bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
+              <span className="text-[11px] text-[#9CA3AF]">{r.status}</span>
+            </div>
+          </div>
+        ))}
+        <button onClick={addRow} className="border-2 border-dashed border-[#2E7D32]/30 rounded-xl py-2.5 text-xs font-bold text-[#2E7D32]">+ Add Milestone</button>
+      </div>
+    </ModalShell>
+  );
 }

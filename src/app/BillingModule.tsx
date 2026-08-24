@@ -10,8 +10,9 @@ import { exportDocument } from "./lib/docExport";
 import { TEMPLATES, numberToWordsEN } from "./lib/templates";
 import {
   listInvoices, listProjects, listMushak,
-  createInvoice, addPayment, createMushak,
+  createInvoice, addPayment, createMushak, nextInvoiceId, nextMushakId,
 } from "./lib/queries";
+import { updateProject } from "./lib/queries/projects";
 
 type Section = "invoices" | "mushak";
 type Route = "list" | "invoice-create" | "invoice-detail" | "mushak-form" | "mushak-preview";
@@ -57,8 +58,29 @@ export function BillingModule({
 
   async function handleCreateInvoice(inv: Omit<Invoice, "id" | "status" | "payments" | "issueDate">) {
     setSubmitError(null);
+    // Prevent duplicate invoices per milestone / billing period
+    if (inv.type === "milestone" && inv.milestoneId) {
+      const dup = invoices.find((i) => i.projectId === inv.projectId && i.milestoneId === inv.milestoneId);
+      if (dup) {
+        setSubmitError(`An invoice for this milestone already exists (${dup.id}).`);
+        return;
+      }
+    }
+    if (inv.type === "recurring" && inv.billingPeriod) {
+      const dup = invoices.find((i) => i.projectId === inv.projectId && i.type === "recurring" && i.billingPeriod === inv.billingPeriod);
+      if (dup) {
+        setSubmitError(`An invoice for ${inv.billingPeriod} already exists (${dup.id}).`);
+        return;
+      }
+    }
     setSubmitting(true);
-    const id = `INVC-${String(invoices.length + 1).padStart(3, "0")}`;
+    const idRes = await nextInvoiceId();
+    if (idRes.error || !idRes.data) {
+      setSubmitting(false);
+      setSubmitError(idRes.error?.message ?? "Could not generate invoice ID.");
+      return;
+    }
+    const id = idRes.data;
     const issueDate = new Date().toISOString().slice(0, 10);
     const { data, error } = await createInvoice({
       id,
@@ -78,12 +100,13 @@ export function BillingModule({
       return;
     }
     if (inv.type === "milestone" && inv.milestoneId) {
-      // Optimistic local edit on projects cache; Phase 9 will persist milestone status.
-      mutateResource<Project[]>("projects", (prev) => (prev ?? []).map((p) =>
-        p.id === inv.projectId
-          ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "invoiced" } : m) }
-          : p,
-      ));
+      const proj = projects.find((p) => p.id === inv.projectId);
+      if (proj) {
+        const updated = proj.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "invoiced" as const } : m);
+        const upRes = await updateProject(proj.id, { milestones: updated });
+        if (upRes.error) console.error("[projects] milestone invoiced update failed:", upRes.error.message);
+        else await projectsR.refresh();
+      }
     }
     await invoicesR.refresh();
     onDraftConsumed();
@@ -92,9 +115,10 @@ export function BillingModule({
   }
 
   async function handleRecordPayment(amount: number, date: string) {
-    if (!selectedInvoiceId) return;
+    if (!selectedInvoiceId || !selectedInvoice) return;
     setSubmitError(null);
     setSubmitting(true);
+    const prevPaid = selectedInvoice.payments.reduce((s, p) => s + p.amount, 0);
     const { error: payErr } = await addPayment(selectedInvoiceId, { amount, date });
     if (payErr) {
       setSubmitting(false);
@@ -102,17 +126,14 @@ export function BillingModule({
       return;
     }
     await invoicesR.refresh();
-    // Re-read from server cache to compute updated totals + status accurately.
-    const refreshed = invoicesR.data ?? [];
-    const inv = refreshed.find((i) => i.id === selectedInvoiceId);
-    if (inv) {
-      const paid = inv.payments.reduce((s, p) => s + p.amount, 0);
-      if (paid >= inv.totalAmount && inv.type === "milestone" && inv.milestoneId) {
-        mutateResource<Project[]>("projects", (prev) => (prev ?? []).map((p) =>
-          p.id === inv.projectId
-            ? { ...p, milestones: p.milestones.map((m) => m.id === inv.milestoneId ? { ...m, status: "paid" } : m) }
-            : p,
-        ));
+    const newPaid = prevPaid + amount;
+    if (newPaid >= selectedInvoice.totalAmount - 0.01 && selectedInvoice.type === "milestone" && selectedInvoice.milestoneId) {
+      const proj = projects.find((p) => p.id === selectedInvoice.projectId);
+      if (proj) {
+        const updated = proj.milestones.map((m) => m.id === selectedInvoice.milestoneId ? { ...m, status: "paid" as const } : m);
+        const upRes = await updateProject(proj.id, { milestones: updated });
+        if (upRes.error) console.error("[projects] milestone paid update failed:", upRes.error.message);
+        else await projectsR.refresh();
       }
     }
     setSubmitting(false);
@@ -121,7 +142,13 @@ export function BillingModule({
   async function handleCreateMushak(data: Omit<MushakChalan, "id">) {
     setSubmitError(null);
     setSubmitting(true);
-    const id = `MSK-${String(mushakChalans.length + 1).padStart(3, "0")}`;
+    const idRes = await nextMushakId();
+    if (idRes.error || !idRes.data) {
+      setSubmitting(false);
+      setSubmitError(idRes.error?.message ?? "Could not generate Mushak ID.");
+      return;
+    }
+    const id = idRes.data;
     const { data: created, error } = await createMushak({ ...data, id });
     setSubmitting(false);
     if (error || !created) {
@@ -374,13 +401,18 @@ function Row({ label, value }: { label: string; value: string }) {
 function PaymentInlineForm({ max, onRecord }: { max: number; onRecord: (amount: number, date: string) => void }) {
   const [amount, setAmount] = useState(String(max));
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  useEffect(() => { setAmount(String(max)); }, [max]);
+  const num = Number(amount);
+  const over = Number.isFinite(num) && num > max + 0.01;
+  const invalid = !amount || !Number.isFinite(num) || num <= 0 || over;
   return (
     <div className="flex flex-col gap-2 pt-3 border-t border-black/5">
       <div className="flex gap-2">
-        <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} className="flex-1 bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none" />
+        <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} max={max} className="flex-1 bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none" />
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-36 bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none" />
       </div>
-      <button onClick={() => onRecord(Number(amount), date)} disabled={!amount || Number(amount) <= 0} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-2.5 font-bold text-xs">Record Payment</button>
+      {over && <p className="text-[11px] text-[#D32F2F]">Amount exceeds remaining balance of {fmtBDT(max)}.</p>}
+      <button onClick={() => onRecord(num, date)} disabled={invalid} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-2.5 font-bold text-xs">Record Payment</button>
     </div>
   );
 }

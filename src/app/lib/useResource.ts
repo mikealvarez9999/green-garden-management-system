@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { asError, type QueryResult } from "./queries/_shared";
+import { supabase } from "./supabase";
 
 // ─── Channel registry ───────────────────────────────────────────────────────
 
@@ -43,11 +44,42 @@ type Channel<T> = {
 };
 
 const channels = new Map<string, Channel<unknown>>();
+let authListenerInitialized = false;
+
+function ensureAuthListener() {
+  if (authListenerInitialized) return;
+  authListenerInitialized = true;
+  supabase.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_IN" && session) {
+      for (const ch of channels.values()) {
+        const isEmptyPojo =
+          ch.state.hydrated &&
+          Array.isArray(ch.state.data) &&
+          (ch.state.data as unknown[]).length === 0 &&
+          !ch.state.error;
+        if (isEmptyPojo) ch.state.hydrated = false;
+        if (!ch.state.hydrated && !ch.state.inflight) {
+          void hydrate(ch as Channel<unknown>);
+        }
+      }
+    }
+    if (event === "SIGNED_OUT") {
+      for (const ch of channels.values()) {
+        ch.state.data = [] as unknown as typeof ch.state.data;
+        ch.state.hydrated = false;
+        ch.state.error = null;
+        ch.state.inflight = null;
+        notify(ch as Channel<unknown>);
+      }
+    }
+  });
+}
 
 function getOrCreateChannel<T>(
   key: string,
   fetcher: () => Promise<QueryResult<T>>,
 ): Channel<T> {
+  ensureAuthListener();
   const existing = channels.get(key) as Channel<T> | undefined;
   if (existing) return existing;
 
@@ -206,10 +238,23 @@ export function useResource<T>(
   useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
   // Trigger hydration on first mount if not already done.
+  // Defer hydration until authenticated to avoid caching RLS-empty arrays.
   useEffect(() => {
-    if (!channel.state.hydrated && !channel.state.inflight) {
-      void hydrate(channel);
-    }
+    supabase.auth.getSession().then(({ data }) => {
+      if (!data.session) return;
+      // If we previously hydrated as anon with empty data, invalidate
+      if (
+        channel.state.hydrated &&
+        Array.isArray(channel.state.data) &&
+        (channel.state.data as unknown[]).length === 0 &&
+        !channel.state.error
+      ) {
+        channel.state.hydrated = false;
+      }
+      if (!channel.state.hydrated && !channel.state.inflight) {
+        void hydrate(channel);
+      }
+    });
   }, [channel]);
 
   const refresh = useCallback(() => hydrate(channel), [channel]);

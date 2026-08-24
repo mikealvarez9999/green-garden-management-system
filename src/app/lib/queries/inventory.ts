@@ -210,13 +210,39 @@ export async function deleteInventoryItem(
  * The delta direction follows the txn type:
  *   addition     -> +quantity
  *   deduction    -> -quantity
- *   adjustment   -> set to quantity exactly
+ *   adjustment   -> +quantity (delta, may be negative)
+ *
+ * Uses the atomic RPC `adjust_inventory_stock` when available, with
+ * a fallback to the legacy two-step path if the migration hasn't been
+ * applied yet.
  */
 export async function addInventoryTransaction(
-  draft: Omit<InventoryTransaction, "id">,
+  draft: Omit<InventoryTransaction, "id"> & { projectId?: string; spoId?: string },
 ): Promise<QueryResult<InventoryTransaction>> {
   try {
-    // Read the current stock to compute the new balance.
+    // Try atomic RPC first
+    const rpcRes = await supabase.rpc("adjust_inventory_stock", {
+      p_item_id: draft.itemId,
+      p_type: draft.type,
+      p_quantity: draft.quantity,
+      p_reason: draft.reason,
+      p_txn_date: draft.date,
+      p_project_id: (draft as unknown as { projectId?: string }).projectId ?? null,
+      p_spo_id: (draft as unknown as { spoId?: string }).spoId ?? null,
+    });
+    if (!rpcRes.error) {
+      const txnId = rpcRes.data as string;
+      const { data, error } = await supabase.from("inventory_transactions").select("*").eq("id", txnId).single();
+      if (error) return { data: null, error: { message: error.message } };
+      return ok(rowToTransaction(data as InventoryTxnRow));
+    }
+    // Fallback if RPC doesn't exist yet (migration not applied)
+    if (rpcRes.error && !rpcRes.error.message.includes("does not exist")) {
+      // Real error from RPC (e.g., insufficient stock), surface it
+      return { data: null, error: { message: rpcRes.error.message } };
+    }
+
+    // Legacy two-step path
     const { data: item, error: itemErr } = await supabase
       .from("inventory_items")
       .select("current_stock")
@@ -228,7 +254,9 @@ export async function addInventoryTransaction(
     let next = current;
     if (draft.type === "addition") next = current + draft.quantity;
     else if (draft.type === "deduction") next = current - draft.quantity;
-    else if (draft.type === "adjustment") next = draft.quantity;
+    else if (draft.type === "adjustment") next = current + draft.quantity;
+
+    if (next < 0) return { data: null, error: { message: `Insufficient stock: cannot set to ${next}.` } };
 
     const { data, error } = await supabase
       .from("inventory_transactions")
@@ -238,6 +266,8 @@ export async function addInventoryTransaction(
         quantity: draft.quantity,
         txn_date: draft.date,
         reason: draft.reason,
+        project_id: (draft as unknown as { projectId?: string }).projectId ?? null,
+        spo_id: (draft as unknown as { spoId?: string }).spoId ?? null,
       })
       .select("*")
       .single();
@@ -247,7 +277,11 @@ export async function addInventoryTransaction(
       .from("inventory_items")
       .update({ current_stock: next })
       .eq("id", draft.itemId);
-    if (upErr) return { data: null, error: { message: upErr.message } };
+    if (upErr) {
+      // Attempt to rollback the transaction row
+      await supabase.from("inventory_transactions").delete().eq("id", (data as InventoryTxnRow).id);
+      return { data: null, error: { message: upErr.message } };
+    }
 
     return ok(rowToTransaction(data as InventoryTxnRow));
   } catch (e) {

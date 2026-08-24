@@ -17,6 +17,7 @@ export interface QuotationLineItem {
 }
 
 export interface QuotationVersion {
+  id?: string;
   version: number;
   createdDate: string;
   lineItems: QuotationLineItem[];
@@ -114,7 +115,7 @@ export interface SupplierPO {
   items: { name: string; quantity: string }[];
   cost: number;
   date: string;
-  status: "ordered" | "partially-received" | "received";
+  status: "ordered" | "partially-received" | "received" | "cancelled";
 }
 
 export interface Supplier {

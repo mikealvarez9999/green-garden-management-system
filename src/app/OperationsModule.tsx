@@ -8,7 +8,8 @@ import type { Project } from "./types";
 import { useResource } from "./lib/useResource";
 import {
   listInventoryItems, listProcurementRequests, listSupplierPOs, listSuppliers,
-  listProjects, addInventoryTransaction, createProcurementRequest,
+  listProjects, addInventoryTransaction, createProcurementRequest, nextProcurementId,
+  updateSupplierPO,
 } from "./lib/queries";
 
 type Section = "inventory" | "procurement" | "suppliers";
@@ -37,6 +38,7 @@ export function OperationsModule({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [showAdjustModal, setShowAdjustModal] = useState(false);
+  const [showIssueModal, setShowIssueModal] = useState(false);
   const [search, setSearch] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -65,7 +67,12 @@ export function OperationsModule({
   }
 
   async function handleNewProcurement(projectId: string, materials: { name: string; quantity: string }[]) {
-    const id = `PRC-${String(procurementRequests.length + 1).padStart(3, "0")}`;
+    const idRes = await nextProcurementId();
+    if (idRes.error || !idRes.data) {
+      setSubmitError(idRes.error?.message ?? "Could not generate procurement ID.");
+      return;
+    }
+    const id = idRes.data;
     setSubmitError(null);
     setSubmitting(true);
     const res = await createProcurementRequest({
@@ -85,6 +92,57 @@ export function OperationsModule({
     setSection("procurement");
   }
 
+  async function handleIssueStock(itemId: string, projectId: string, quantity: number, reason: string) {
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await addInventoryTransaction({
+      itemId,
+      type: "deduction",
+      quantity,
+      date: new Date().toISOString().slice(0, 10),
+      reason,
+      projectId,
+    } as unknown as Parameters<typeof addInventoryTransaction>[0]);
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    await inventoryR.refresh();
+    setShowIssueModal(false);
+  }
+
+  async function handleMarkSPOReceived(poId: string) {
+    const po = supplierPOs.find((p) => p.id === poId);
+    if (!po || po.status === "received") return;
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await updateSupplierPO(poId, { status: "received" });
+    if (res.error) {
+      setSubmitting(false);
+      setSubmitError(res.error.message);
+      return;
+    }
+    // Auto-increase inventory for each item in the PO
+    for (const item of po.items) {
+      const qty = parseFloat(item.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      // Find matching inventory item by name (fuzzy)
+      const invItem = inventoryItems.find((it) => it.name.toLowerCase() === item.name.toLowerCase());
+      if (!invItem) continue;
+      await addInventoryTransaction({
+        itemId: invItem.id,
+        type: "addition",
+        quantity: qty,
+        date: new Date().toISOString().slice(0, 10),
+        reason: `Received via ${po.id} from ${suppliers.find((s) => s.id === po.supplierId)?.name ?? po.supplierId}`,
+        spoId: po.id,
+      } as unknown as Parameters<typeof addInventoryTransaction>[0]);
+    }
+    setSubmitting(false);
+    await Promise.all([supplierPOR.refresh(), inventoryR.refresh()]);
+  }
+
   // ── SUB-DETAIL ROUTES ───────────────────────────────────────────────────
   if (route === "inventory-detail" && selectedItem) {
     return (
@@ -100,7 +158,11 @@ export function OperationsModule({
               </div>
             )}
           </div>
-          <button onClick={() => setShowAdjustModal(true)} className="w-full bg-[#F0F2F5] text-[#1A2332] rounded-xl py-3 font-bold text-xs mb-4">Manual Stock Adjustment</button>
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            <button onClick={() => setShowAdjustModal(true)} className="w-full bg-[#F0F2F5] text-[#1A2332] rounded-xl py-3 font-bold text-xs">Manual Adjustment</button>
+            <button onClick={() => setShowIssueModal(true)} className="w-full bg-[#2E7D32] text-white rounded-xl py-3 font-bold text-xs">Issue to Project</button>
+          </div>
+          {submitError && <div className="mb-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs px-3 py-2">{submitError}</div>}
           <p className="text-xs font-bold text-[#1A2332] mb-2">Transaction History</p>
           <div className="flex flex-col gap-2">
             {[...selectedItem.transactions].reverse().map((t) => (
@@ -115,6 +177,14 @@ export function OperationsModule({
           </div>
         </div>
         {showAdjustModal && <StockAdjustModal onClose={() => setShowAdjustModal(false)} onSave={handleAdjustStock} />}
+        {showIssueModal && selectedItem && (
+          <IssueStockModal
+            itemName={selectedItem.name}
+            projects={projects}
+            onClose={() => setShowIssueModal(false)}
+            onSave={(projectId, qty, reason) => handleIssueStock(selectedItem.id, projectId, qty, reason)}
+          />
+        )}
       </div>
     );
   }
@@ -145,6 +215,9 @@ export function OperationsModule({
                   <StatusPill label={po.status.replace("-", " ")} tone={po.status === "received" ? "green" : po.status === "partially-received" ? "amber" : "grey"} />
                 </div>
                 <p className="text-[11px] text-[#6B7280]">৳{po.cost.toLocaleString("en-BD")} · {po.date}</p>
+                {po.status !== "received" && po.status !== "cancelled" && (
+                  <button onClick={() => handleMarkSPOReceived(po.id)} disabled={submitting} className="mt-2 w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-lg py-2 text-xs font-bold">Mark as Received</button>
+                )}
               </div>
             ))}
           </div>
@@ -247,6 +320,38 @@ function StockAdjustModal({ onClose, onSave }: { onClose: () => void; onSave: (q
         <div>
           <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">Reason (required)</label>
           <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="e.g. Damaged during storage" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none resize-none placeholder:text-[#9CA3AF]" />
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+function IssueStockModal({ itemName, projects, onClose, onSave }: { itemName: string; projects: Project[]; onClose: () => void; onSave: (projectId: string, qty: number, reason: string) => void }) {
+  const [projectId, setProjectId] = useState(projects[0]?.id || "");
+  const [qty, setQty] = useState("");
+  const [reason, setReason] = useState("");
+  const numQty = Number(qty);
+  const canSave = projectId && Number.isFinite(numQty) && numQty > 0 && reason.trim();
+  return (
+    <ModalShell
+      title={`Issue ${itemName}`}
+      onClose={onClose}
+      footer={<button onClick={() => onSave(projectId, numQty, reason)} disabled={!canSave} className="w-full bg-[#2E7D32] disabled:opacity-40 text-white rounded-xl py-3 font-bold text-sm">Issue Stock</button>}
+    >
+      <div className="flex flex-col gap-3">
+        <div>
+          <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">Project</label>
+          <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none">
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">Quantity to Issue</label>
+          <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="e.g. 5" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none placeholder:text-[#9CA3AF]" />
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-[#6B7280] mb-1 block">Reason</label>
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} placeholder="e.g. Issued to Uttara project for paver blocks" className="w-full bg-[#F0F2F5] rounded-xl px-3 py-2.5 text-sm outline-none resize-none placeholder:text-[#9CA3AF]" />
         </div>
       </div>
     </ModalShell>

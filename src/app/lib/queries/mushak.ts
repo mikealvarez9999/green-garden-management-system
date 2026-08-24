@@ -159,4 +159,20 @@ export async function deleteMushak(
   }
 }
 
+export async function nextMushakId(): Promise<QueryResult<string>> {
+  try {
+    const { data, error } = await supabase.from("mushak_chalans").select("id");
+    if (error) return { data: null, error: { message: error.message } };
+    const ids = (data ?? []).map((r) => r.id as string);
+    const maxN = ids.reduce((max, id) => {
+      const m = /^MSK-(\d+)$/.exec(id);
+      const n = m ? parseInt(m[1], 10) : 0;
+      return n > max ? n : max;
+    }, 0);
+    return ok(`MSK-${String(maxN + 1).padStart(3, "0")}`);
+  } catch (e) {
+    return { data: null, error: asError(e) };
+  }
+}
+
 export { dec, isoDate };

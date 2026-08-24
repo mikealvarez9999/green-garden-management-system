@@ -223,7 +223,10 @@ export async function createInvoice(
           })),
         )
         .select("*");
-      if (ahErr) return { data: null, error: { message: ahErr.message } };
+      if (ahErr) {
+        await supabase.from("invoices").delete().eq("id", invRow.id);
+        return { data: null, error: { message: ahErr.message } };
+      }
       adHocs.push(...((ahData ?? []) as AdHocRow[]).map(rowToAdHoc));
     }
 
@@ -239,11 +242,30 @@ export async function createInvoice(
           })),
         )
         .select("*");
-      if (pErr) return { data: null, error: { message: pErr.message } };
+      if (pErr) {
+        await supabase.from("invoices").delete().eq("id", invRow.id);
+        return { data: null, error: { message: pErr.message } };
+      }
       payments.push(...((pData ?? []) as PaymentRow[]).map(rowToPayment));
     }
 
     return ok(rowToInvoice(invRow, adHocs, payments));
+  } catch (e) {
+    return { data: null, error: asError(e) };
+  }
+}
+
+export async function nextInvoiceId(): Promise<QueryResult<string>> {
+  try {
+    const { data, error } = await supabase.from("invoices").select("id");
+    if (error) return { data: null, error: { message: error.message } };
+    const ids = (data ?? []).map((r) => r.id as string);
+    const maxN = ids.reduce((max, id) => {
+      const m = /^INVC-(\d+)$/.exec(id);
+      const n = m ? parseInt(m[1], 10) : 0;
+      return n > max ? n : max;
+    }, 0);
+    return ok(`INVC-${String(maxN + 1).padStart(3, "0")}`);
   } catch (e) {
     return { data: null, error: asError(e) };
   }
@@ -284,6 +306,28 @@ export async function addPayment(
   payment: { amount: number; date: string },
 ): Promise<QueryResult<Payment>> {
   try {
+    if (!Number.isFinite(payment.amount) || payment.amount <= 0) {
+      return { data: null, error: { message: "Payment amount must be greater than 0." } };
+    }
+    // Fetch invoice and existing payments to validate remaining balance
+    const { data: invData, error: invErr } = await supabase
+      .from("invoices")
+      .select("total_amount")
+      .eq("id", invoiceId)
+      .single();
+    if (invErr) return { data: null, error: { message: invErr.message } };
+    const total = dec((invData as { total_amount: string | number }).total_amount);
+    const { data: paysData, error: paysErr } = await supabase
+      .from("invoice_payments")
+      .select("amount")
+      .eq("invoice_id", invoiceId);
+    if (paysErr) return { data: null, error: { message: paysErr.message } };
+    const paid = ((paysData ?? []) as { amount: string | number }[]).reduce((s, r) => s + dec(r.amount), 0);
+    const remaining = total - paid;
+    if (payment.amount - remaining > 0.01) {
+      return { data: null, error: { message: `Payment exceeds remaining balance of ${remaining.toFixed(2)}.` } };
+    }
+
     const { data, error } = await supabase
       .from("invoice_payments")
       .insert({
@@ -294,6 +338,14 @@ export async function addPayment(
       .select("*")
       .single();
     if (error) return { data: null, error: { message: error.message } };
+
+    // Update invoice status based on new total paid
+    const newPaid = paid + payment.amount;
+    let newStatus: InvoiceStatus = "unpaid";
+    if (newPaid >= total - 0.01) newStatus = "paid";
+    else if (newPaid > 0.01) newStatus = "partially-paid";
+    await supabase.from("invoices").update({ status: newStatus }).eq("id", invoiceId);
+
     return ok(rowToPayment(data as PaymentRow));
   } catch (e) {
     return { data: null, error: asError(e) };

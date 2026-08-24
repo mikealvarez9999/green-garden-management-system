@@ -8,8 +8,8 @@ import { useResource, mutateResource } from "./lib/useResource";
 import { exportDocument } from "./lib/docExport";
 import { getTemplate, TEMPLATES } from "./lib/templates";
 import {
-  listInquiries, createInquiry, addSiteVisit,
-  listQuotations,
+  listInquiries, createInquiry, addSiteVisit, updateInquiry, nextInquiryId,
+  listQuotations, updateQuotationVersion, addQuotationVersion, updateQuotationStatus, nextQuotationId,
 } from "./lib/queries";
 import type { Inquiry, Quotation, QuotationLineItem, QuotationVersion, InquiryStatus } from "./types";
 
@@ -33,7 +33,7 @@ export function InquiryModule({
     template: Quotation["template"],
     lineItems: { description: string; quantity: number; rate: number }[],
     termsNotes: string,
-  ) => Promise<{ ok: boolean; message?: string }>;
+  ) => Promise<{ ok: boolean; message?: string; id?: string }>;
 }) {
   // Server-backed resources, shared with the rest of the app.
   const inquiriesR = useResource("inquiries", listInquiries);
@@ -61,7 +61,13 @@ export function InquiryModule({
   ) {
     setSubmitError(null);
     setSubmitting(true);
-    const id = `INQ-${String(inquiries.length + 1).padStart(3, "0")}`;
+    const idRes = await nextInquiryId();
+    if (idRes.error || !idRes.data) {
+      setSubmitError(idRes.error?.message ?? "Could not generate inquiry ID.");
+      setSubmitting(false);
+      return;
+    }
+    const id = idRes.data;
     const res = await createInquiry({
       ...data,
       id,
@@ -97,20 +103,16 @@ export function InquiryModule({
     setSubmitting(true);
     const res = await onCreateQuotation(selectedInquiryId, template, [], "");
     setSubmitting(false);
-    if (!res.ok) {
+    if (!res.ok || !res.id) {
       setSubmitError(res.message ?? "Could not create quotation.");
       return;
     }
-    const created = quotationsR.data
-      .filter((q) => q.inquiryId === selectedInquiryId)
-      .sort((a, b) => b.id.localeCompare(a.id))[0];
-    if (created) {
-      setSelectedQuotationId(created.id);
-      setRoute("quotation-builder");
-    }
+    await quotationsR.refresh();
+    setSelectedQuotationId(res.id);
+    setRoute("quotation-builder");
   }
 
-  function handleSaveLineItems(
+  async function handleSaveLineItems(
     items: QuotationLineItem[],
     termsNotes: string,
     extras?: Partial<Pick<QuotationVersion,
@@ -118,47 +120,107 @@ export function InquiryModule({
       | "point1" | "point2" | "point3" | "amountInWords" | "signatureImageDataUrl"
     >>,
   ) {
-    if (!selectedQuotationId) return;
-    // Optimistic local edit — Phase 9 will wire this to updateQuotation().
-    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
-      if (q.id !== selectedQuotationId) return q;
-      const versions = [...q.versions];
-      versions[versions.length - 1] = {
-        ...versions[versions.length - 1],
-        lineItems: items,
-        termsNotes,
-        ...(extras ?? {}),
-      };
-      return { ...q, versions };
-    }));
+    if (!selectedQuotationId || !selectedQuotation) return;
+    const live = selectedQuotation.versions[selectedQuotation.versions.length - 1];
+    if (!live.id) {
+      setSubmitError("Could not save: version ID missing. Please refresh.");
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+    const res = await updateQuotationVersion(live.id, {
+      termsNotes,
+      recipient: extras?.recipient,
+      addressLine1: extras?.addressLine1,
+      addressLine2: extras?.addressLine2,
+      subject: extras?.subject,
+      point1: extras?.point1,
+      point2: extras?.point2,
+      point3: extras?.point3,
+      amountInWords: extras?.amountInWords,
+      signatureImageDataUrl: extras?.signatureImageDataUrl,
+      lineItems: items.map((it) => ({ description: it.description, quantity: it.quantity, rate: it.rate })),
+    });
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    await quotationsR.refresh();
     setRoute("quotation-preview");
   }
 
-  function handleReviseQuotation() {
-    if (!selectedQuotationId) return;
-    // Optimistic local edit — Phase 9 will wire this to addQuotationVersion().
-    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
-      if (q.id !== selectedQuotationId) return q;
-      const last = q.versions[q.versions.length - 1];
-      return { ...q, versions: [...q.versions, { ...last, version: last.version + 1, createdDate: new Date().toISOString().slice(0, 10), status: "draft" as QuotationVersion["status"] }] };
-    }));
+  async function handleReviseQuotation() {
+    if (!selectedQuotationId || !selectedQuotation) return;
+    const last = selectedQuotation.versions[selectedQuotation.versions.length - 1];
+    setSubmitting(true);
+    setSubmitError(null);
+    const res = await addQuotationVersion(selectedQuotationId, {
+      version: last.version + 1,
+      createdDate: new Date().toISOString().slice(0, 10),
+      termsNotes: last.termsNotes,
+      status: "draft",
+      lineItems: last.lineItems.map((li) => ({ description: li.description, quantity: li.quantity, rate: li.rate })),
+    });
+    setSubmitting(false);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      return;
+    }
+    // Also copy extras if present
+    if (last.id && (last.recipient || last.addressLine1 || last.point1 || last.amountInWords || last.signatureImageDataUrl)) {
+      await updateQuotationVersion(res.data!.id!, {
+        recipient: last.recipient,
+        addressLine1: last.addressLine1,
+        addressLine2: last.addressLine2,
+        subject: last.subject,
+        point1: last.point1,
+        point2: last.point2,
+        point3: last.point3,
+        amountInWords: last.amountInWords,
+        signatureImageDataUrl: last.signatureImageDataUrl,
+      });
+    }
+    await quotationsR.refresh();
+    // After refresh, the new version is the last one
+    const refreshed = quotationsR.data.find((q) => q.id === selectedQuotationId);
+    const newLive = refreshed?.versions[refreshed.versions.length - 1];
+    if (newLive) {
+      // Keep selected quotation pointed at the new version count
+      setSelectedQuotationId(selectedQuotationId);
+    }
     setRoute("quotation-builder");
   }
 
-  function handleMarkQuotationOutcome(outcome: "accepted" | "rejected") {
-    if (!selectedQuotationId) return;
-    // Optimistic local edit — Phase 9 will persist to DB.
-    mutateResource("quotations", (qs: Quotation[]) => qs.map((q) => {
-      if (q.id !== selectedQuotationId) return q;
-      const versions = [...q.versions];
-      versions[versions.length - 1] = { ...versions[versions.length - 1], status: outcome as Quotation["versions"][number]["status"] };
-      return { ...q, versions };
-    }));
-    if (outcome === "accepted" && selectedInquiryId) {
-      mutateResource("inquiries", (inqs: Inquiry[]) => inqs.map((inq) =>
-        inq.id === selectedInquiryId ? { ...inq, status: "won" as InquiryStatus } : inq,
-      ));
+  async function handleMarkQuotationOutcome(outcome: "accepted" | "rejected") {
+    if (!selectedQuotationId || !selectedQuotation) return;
+    const live = selectedQuotation.versions[selectedQuotation.versions.length - 1];
+    if (!live.id) {
+      setSubmitError("Could not update status: version ID missing.");
+      return;
     }
+    setSubmitting(true);
+    setSubmitError(null);
+    const res = await updateQuotationStatus(live.id, outcome);
+    if (res.error) {
+      setSubmitError(res.error.message);
+      setSubmitting(false);
+      return;
+    }
+    if (outcome === "accepted" && selectedInquiryId) {
+      const inqRes = await updateInquiry(selectedInquiryId, { status: "won" });
+      if (inqRes.error) {
+        setSubmitError(inqRes.error.message);
+        setSubmitting(false);
+        return;
+      }
+      await inquiriesR.refresh();
+    } else if (outcome === "rejected" && selectedInquiryId) {
+      await updateInquiry(selectedInquiryId, { status: "open" });
+      await inquiriesR.refresh();
+    }
+    await quotationsR.refresh();
+    setSubmitting(false);
   }
 
   // ── LIST ──────────────────────────────────────────────────────────────────

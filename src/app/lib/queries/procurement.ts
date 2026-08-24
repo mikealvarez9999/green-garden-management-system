@@ -71,7 +71,7 @@ function rowToSupplierPO(r: SupplierPORow): SupplierPO {
     items: items.map((i) => ({ name: String(i.name ?? ""), quantity: String(i.quantity ?? "") })),
     cost: dec(r.cost),
     date: isoDate(r.order_date),
-    status: r.status === "cancelled" ? "ordered" : r.status,
+    status: r.status,
   };
 }
 
@@ -242,6 +242,22 @@ export async function deleteSupplierPO(
       .eq("id", id);
     if (error) return { data: null, error: { message: error.message } };
     return ok({ id });
+  } catch (e) {
+    return { data: null, error: asError(e) };
+  }
+}
+
+export async function nextProcurementId(): Promise<QueryResult<string>> {
+  try {
+    const { data, error } = await supabase.from("procurement_requests").select("id");
+    if (error) return { data: null, error: { message: error.message } };
+    const ids = (data ?? []).map((r) => r.id as string);
+    const maxN = ids.reduce((max, id) => {
+      const m = /^PRC-(\d+)$/.exec(id);
+      const n = m ? parseInt(m[1], 10) : 0;
+      return n > max ? n : max;
+    }, 0);
+    return ok(`PRC-${String(maxN + 1).padStart(3, "0")}`);
   } catch (e) {
     return { data: null, error: asError(e) };
   }

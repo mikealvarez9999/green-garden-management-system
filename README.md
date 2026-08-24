@@ -22,6 +22,38 @@ Responsive web application (React 18 + Vite) with **Progressive Web App** suppor
 
 ---
 
+## Recent fixes (2026-08-24) — SRS traceability
+
+All 8 **Critical** bugs fixed, plus selected **Major** (1, 5, 7) and **Minor** (1, 4):
+
+**Critical**
+- **C1 — Quotation edits persistence** (`QUO-002/005`): wired `InquiryModule` to `updateQuotationVersion`/`addQuotationVersion` with deep-copy; added `0005_quotation_builder_extras` columns for recipient/address/points/signature
+- **C2 — Stock adjustment delta** (`INV-004`): `adjustment` now applies delta (`current + qty`) via atomic RPC `0006_inventory_atomic`; negative values correctly reduce stock
+- **C3 — Invoice status** (`INVC-006`): `addPayment` now recomputes and persists `unpaid`/`partially-paid`/`paid` after each payment
+- **C4 — Overpayment guard** (`INVC-006`): server validates `amount ≤ remaining` and UI clamps input to `max`; prevents ৳4.5B-style overflow
+- **C5 — Cache poisoning** (`AUTH-001`/`INQ-001`): `useResource` defers hydration until `SIGNED_IN` and re-hydrates poisoned empty caches
+- **C6 — Invisible new records** (`USA-004`): `handleCreateInquiry` now uses `nextInquiryId()` + `refresh()`, quotation create returns `id` directly
+- **C7 — Version sort** (`QUO-005`): `listQuotations`/`getQuotation` now sort `asc` so `last = live` per `types.ts`
+- **C8 — Auto-stock sync** (`PRC-004`/`INV-003`): `OperationsModule` → *Mark as Received* creates `addition` transactions; *Issue to Project* creates `deduction` with `project_id`
+
+**Major (selected)**
+- **M1 — Contract value VAT** (`PRJ-001`): `App.handleConvertToProject` now uses `subtotal + 5% VAT` as `contractValue`/`monthlyRate`
+- **M5 — Project status/supervisor persistence** (`PRJ-005/006`, `INVC-001`): `ProjectsModule` now calls `updateProject` with rollback; supervisor supports free-text *Other*; milestone `invoiced`/`paid` now persisted via `updateProject`
+- **M7 — Client PO UI** (`CPO-001`): `ProjectsModule` → *Record/Edit PO* modal wired to `upsertClientPO`
+
+**Minor (selected)**
+- **m1 — Milestone edit** (`PRJ-003/004`): *Edit Milestones* modal with add/delete, label/percentage edit, and 100% sum validation
+- **m4 — Non-atomic writes** (`INV-001/002`, `INVC-004`): inventory via `adjust_inventory_stock` RPC (transactional); invoice creation rolls back orphan rows on child-insert failure
+
+**Upcoming (deferred)**
+- Remaining Majors: open signups + hardcoded fallback password + RLS `authenticated` broad access + pre-auth data fetch + stale milestone re-invoice + duplicate-per-period invoices + ৳0 invoices on project switch + export recipient/address mapping
+- Remaining Minors: VAT display vs print drift, `total+vat` naming, `cancelled` PO display, tax period format, paisa wording, idle timer drift, etc.
+- Full list in `Green_Garden_SRS_v2.0 o.md` §3.7 — tracked as GitHub issues
+
+Migrations added: `0005_quotation_builder_extras.sql`, `0006_inventory_atomic.sql` — apply with `supabase db push` before deploying.
+
+---
+
 ## Tech stack
 
 | Layer    | Choice                                                   |
@@ -60,8 +92,9 @@ npm run dev                        # http://localhost:5173
 | `npm run preview` | Serves the production build locally on `:4173` |
 | `npm run start` | Same as preview, but bound to `0.0.0.0` |
 | `npm run typecheck` | TypeScript only, no emit |
-| `npm run seed:admin` | Creates/updates the single admin user from `ADMIN_EMAIL` + `ADMIN_PASSWORD` |
-| `npm run templates:prepare` | Generates + uploads the 5 `.docx` templates to the `templates` Storage bucket |
+| `npm run seed:admin` | Creates/updates the single admin user from `SEED_ADMIN_EMAIL` + `SEED_ADMIN_PASSWORD` |
+| `npm run templates:prepare` | Uploads the 5 hand-maintained `.docx` templates to the `templates` Storage bucket (never generates) |
+| `npm run templates:prepare:local` | Validates templates locally without uploading |
 | `npm run supabase:functions:deploy` | Deploys the `generate-docx` Edge Function |
 
 ---
@@ -78,8 +111,8 @@ All client-side variables must be prefixed with `VITE_`. Never put the service-r
 | `VITE_SUPABASE_ANON_KEY` | Client | Anonymous (publishable) key — RLS-enforced |
 | `SUPABASE_URL` | Node scripts | Same URL, read by `seed:admin` and `templates:prepare` |
 | `SUPABASE_SERVICE_ROLE_KEY` | Node scripts | Service-role key — **server-side only**; bypasses RLS for setup tasks |
-| `ADMIN_EMAIL` | Node scripts | Email of the single admin user |
-| `ADMIN_PASSWORD` | Node scripts | Password for the admin user (≥ 12 chars) |
+| `SEED_ADMIN_EMAIL` | Node scripts | Email of the single admin user (`ADMIN_EMAIL` also accepted as alias) |
+| `SEED_ADMIN_PASSWORD` | Node scripts | Password for the admin user (≥ 12 chars) |
 
 ### Vercel project settings (production)
 
@@ -110,7 +143,7 @@ The Edge Function reads these (auto-injected by the Supabase runtime; nothing to
 ├── public/                    # static assets (PWA icons, favicon)
 ├── scripts/
 │   ├── seed_admin.mjs         # creates the sole admin user
-│   └── prepare_templates.mjs  # generates + uploads 5 .docx templates
+│   └── prepare_templates.mjs  # uploads 5 hand-maintained .docx templates (never generates)
 ├── src/
 │   ├── main.tsx               # React root
 │   ├── app/
@@ -144,12 +177,15 @@ The Edge Function reads these (auto-injected by the Supabase runtime; nothing to
 
 ## Deployment
 
-### 1. Deploy the Edge Function
+### 1. Apply migrations & deploy the Edge Function
 
 ```bash
 # one-time: link the local repo to your Supabase project
 supabase login
 supabase link --project-ref <your-project-ref>
+
+# apply DB migrations (includes 0005_quotation_builder_extras + 0006_inventory_atomic)
+supabase db push
 
 # deploy (requires JWT verification — gateway must forward Authorization)
 npm run supabase:functions:deploy

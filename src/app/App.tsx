@@ -11,8 +11,8 @@ import { AppBottomNav, type AppTab } from "./components/AppChrome";
 import { AuthGate, useAuth } from "./auth";
 import { useResource } from "./lib/useResource";
 import {
-  listInquiries, updateInquiry, createQuotation,
-  listProjects, createProject, listInvoices,
+  listInquiries, updateInquiry, createQuotation, nextQuotationId,
+  listProjects, createProject, nextProjectId, listInvoices,
   listInventoryItems, listProcurementRequests, listMushak,
   listSupplierPOs, listSuppliers, listLabour, listQuotations,
 } from "./lib/queries";
@@ -98,11 +98,18 @@ export default function App() {
     if (!inquiry || !quotation) return;
 
     const live = quotation.versions[quotation.versions.length - 1];
-    const total = live.lineItems.reduce((s, li) => s + li.quantity * li.rate, 0);
+    const subtotal = live.lineItems.reduce((s, li) => s + li.quantity * li.rate, 0);
+    const vat = Math.round(subtotal * 0.05);
+    const total = subtotal + vat;
     const isRecurring = quotation.template === "maintenance" || quotation.template === "rental";
     const projectName =
       `${inquiry.clientName} — ${quotation.template.charAt(0).toUpperCase()}${quotation.template.slice(1)}`;
-    const projectId = `PRJ-${String(projectsR.data.length + 1).padStart(3, "0")}`;
+    const idRes = await nextProjectId();
+    if (idRes.error || !idRes.data) {
+      console.error("[projects] nextProjectId failed:", idRes.error?.message);
+      return;
+    }
+    const projectId = idRes.data;
 
     const result = await createProject({
       id: projectId,
@@ -142,8 +149,12 @@ export default function App() {
     template: Quotation["template"],
     lineItems: { description: string; quantity: number; rate: number }[],
     termsNotes: string,
-  ): Promise<{ ok: boolean; message?: string }> {
-    const id = `QUO-${String(quotationsR.data.length + 1).padStart(3, "0")}`;
+  ): Promise<{ ok: boolean; message?: string; id?: string }> {
+    const idRes = await nextQuotationId();
+    if (idRes.error || !idRes.data) {
+      return { ok: false, message: idRes.error?.message ?? "Could not generate quotation ID." };
+    }
+    const id = idRes.data;
     const result = await createQuotation({
       id,
       inquiryId,
@@ -160,7 +171,7 @@ export default function App() {
       return { ok: false, message: result.error?.message ?? "Could not create quotation." };
     }
     await Promise.all([quotationsR.refresh(), inquiriesR.refresh()]);
-    return { ok: true };
+    return { ok: true, id };
   }
 
   function handleGenerateInvoice(projectId: string, milestoneId?: string) {
