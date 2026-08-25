@@ -521,7 +521,11 @@ function LoginScreen() {
     const res = await signIn(email, password);
     setSubmitting(false);
     if (!res.ok) setError(res.message);
-    // On success, AuthGate flips automatically via onAuthStateChange.
+    else {
+      // Force reload so dashboard channels hydrate with authenticated session
+      // (avoids the "some data is still loading" state right after login)
+      window.location.reload();
+    }
   }
 
   return (

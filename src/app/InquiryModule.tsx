@@ -608,15 +608,19 @@ function QuotationBuilderScreen({
   const [point3, setPoint3] = useState(initialPoint3);
   const [amountInWords, setAmountInWords] = useState(initialAmountInWords);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | undefined>(initialSignatureImageDataUrl);
+  const [includeVAT, setIncludeVAT] = useState(false);
+  const [vatPercent, setVatPercent] = useState(5);
+
+  const isRental = template === "rental";
 
   const addItem = () => setItems((prev) => [...prev, { id: `L${Date.now()}`, description: "", quantity: 1, rate: 0 }]);
   const updateItem = (id: string, patch: Partial<QuotationLineItem>) => setItems((prev) => prev.map((it) => it.id === id ? { ...it, ...patch } : it));
   const removeItem = (id: string) => setItems((prev) => prev.filter((it) => it.id !== id));
-  const subtotal = items.reduce((sum, it) => sum + it.quantity * it.rate, 0);
-  const vat = Math.round(subtotal * 0.05);
+  const subtotal = isRental
+    ? items.reduce((sum, it) => sum + it.rate, 0)
+    : items.reduce((sum, it) => sum + it.quantity * it.rate, 0);
+  const vat = includeVAT ? Math.round(subtotal * (vatPercent / 100)) : 0;
   const total = subtotal + vat;
-
-  const isRental = template === "rental";
 
   function handleSignatureFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -687,24 +691,44 @@ function QuotationBuilderScreen({
                     <Trash2 size={14} />
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid gap-2 ${isRental ? "grid-cols-1" : "grid-cols-3"}`}>
+                  {!isRental && (
+                    <div>
+                      <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Qty</label>
+                      <input type="number" value={it.quantity} onChange={(e) => updateItem(it.id, { quantity: Number(e.target.value) })} className="w-full bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
+                    </div>
+                  )}
                   <div>
-                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Qty</label>
-                    <input type="number" value={it.quantity} onChange={(e) => updateItem(it.id, { quantity: Number(e.target.value) })} className="w-full bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
-                  </div>
-                  <div>
-                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Rate (৳)</label>
+                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Rate (৳){isRental ? " / month" : ""}</label>
                     <input type="number" value={it.rate} onChange={(e) => updateItem(it.id, { rate: Number(e.target.value) })} className="w-full bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
                   </div>
-                  <div>
-                    <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Amount</label>
-                    <div className="bg-[#E8F5E9] rounded-lg px-2 py-1.5 text-xs font-bold text-[#2E7D2F]">{fmtBDT(it.quantity * it.rate)}</div>
-                  </div>
+                  {!isRental && (
+                    <div>
+                      <label className="text-[9px] text-[#9CA3AF] font-bold uppercase">Amount</label>
+                      <div className="bg-[#E8F5E9] rounded-lg px-2 py-1.5 text-xs font-bold text-[#2E7D2F]">{fmtBDT(it.quantity * it.rate)}</div>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
             <button onClick={addItem} className="border-2 border-dashed border-[#2E7D32]/30 rounded-xl py-2.5 text-xs font-bold text-[#2E7D32]">+ Add Line Item</button>
           </div>
+        </div>
+
+        {/* VAT — optional */}
+        <div className="bg-white rounded-2xl p-4 border border-black/5 mb-4">
+          <label className="flex items-center gap-2 text-xs font-bold text-[#1A2332] mb-2">
+            <input type="checkbox" checked={includeVAT} onChange={(e) => setIncludeVAT(e.target.checked)} className="accent-[#2E7D32]" />
+            Include VAT
+          </label>
+          {includeVAT ? (
+            <div className="flex items-center gap-2">
+              <input type="number" value={vatPercent} onChange={(e) => setVatPercent(Number(e.target.value))} className="w-20 bg-white rounded-lg px-2 py-1.5 text-xs outline-none border border-black/5" />
+              <span className="text-xs text-[#6B7280]">% — VAT: {fmtBDT(vat)} | Total: {fmtBDT(total)}</span>
+            </div>
+          ) : (
+            <p className="text-xs text-[#6B7280]">Total: {fmtBDT(subtotal)} (no VAT)</p>
+          )}
         </div>
 
         {/* Bullet points — printed as {{point 1/2/3}} (landscaping template only) */}

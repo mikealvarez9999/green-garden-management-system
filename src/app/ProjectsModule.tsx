@@ -158,9 +158,7 @@ export function ProjectsModule({
                     <span className="capitalize bg-[#F0F2F5] px-2 py-0.5 rounded-full text-[10px] font-bold">{p.billingType === "one-time" ? "One-Time" : "Recurring"}</span>
                   </div>
                   {p.billingType === "one-time" ? (
-                    <div className="h-1.5 bg-[#F0F2F5] rounded-full overflow-hidden">
-                      <div className="h-full bg-[#2E7D32] rounded-full" style={{ width: `${p.progress}%` }} />
-                    </div>
+                    <p className="text-xs text-[#9CA3AF]">Contract {fmtBDT(p.contractValue)}</p>
                   ) : (
                     <p className="text-xs text-[#9CA3AF]">{fmtBDT(p.monthlyRate || 0)} / month</p>
                   )}
